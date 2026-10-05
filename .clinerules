@@ -97,3 +97,11 @@
 ## 七、发布与构建规范 （2026-07-05 新增）
 
 **App 已正式上线**。开发/调试过程中，所有需要真机验证的改动，一律构建并安装 release 包进行测试，不要安装 debug 包，除非用户明确要求"先用 debug 包排查日志"。
+
+## 八、进度文档同步铁律（2026-09-28 新增）
+
+**任何功能更新、优化、架构/技术选型变更、版本进展等信息，一律同步写入已有的进度文档 `docs/ARCHITECTURE.md` 对应小节。**
+
+- **绝对禁止为此新建任何文档**：不要再开 `ARCHITECTURE_v2`、`xxx_progress.md`、`CHANGELOG_xxx` 之类的平行文件。进度信息的单一事实来源就是 `docs/ARCHITECTURE.md`。
+- 改完代码后，更新 `docs/ARCHITECTURE.md` 的对应章节，并刷新顶部"最后更新"日期与 App 版本号/versionCode。
+- 该文档同时面向人类开发者与协作 AI agent（如 unsloth），保持其为唯一入口。
