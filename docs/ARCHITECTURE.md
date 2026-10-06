@@ -3,8 +3,8 @@
 > 本文件是面向人类开发者与 **AI 协作 agent（如 unsloth）** 的统一总览入口。
 > 目标：让任何新加入的协作者一次读完后，能准确掌握「用了什么栈、代码怎么分层、当前进展到哪、有哪些坑与约束」。
 >
-> - 最后更新：2026-09-28
-> - App 版本：**1.4.4 / versionCode 147**（已上线 Google Play）
+> - 最后更新：2026-10-06（vc148 模拟器取证：D-C7-1 结案 / C1✅ / C3✅ / D-NET-1 销案 / C7 stalled ✅）
+> - App 版本：**1.4.5 / versionCode 148**（vc148 已就绪待提交 Google Play，本批次不再 bump）
 > - 包名：`com.anonymous.soundtherapyapp` ｜ displayName：心声冥想
 > - 数据来源：`package.json`、`app.json`、`CHANGELOG.md`、`src/` 实测目录结构。修改代码后请同步本文件对应小节。
 
@@ -107,13 +107,107 @@ src/
 - **1.4.4 / vc147（2026-09-15，Google Play 热修）**：恢复被污染文本吞掉的 `addSleepTimerListener`/`addSmallScenesListener`；修 `MultiTrackAudioService` 未定义 `volumeStep`、Mixer 路由名、下载弹窗裸 key（补三语 `download.message`）、`AudioContext` 重复键；恢复 Crashlytics 构建期集成 + GlobalErrorBoundary 接入。tsc 报错 182 → 176。
 - 近期专题报告：`docs/architecture/2026-09-25-invalid-scene-id-and-builtin-readiness.md`、`docs/reports/2026-09-25-ghost-tabs-and-zero-percent.md`、`docs/reports/2026-09-26-b-batch-failure-ledger-proposal.md`。
 - 基线快照：`docs/baseline-2026-0915.md`。
+- **HEAD 现状（2026-10-05）**：本地 `main` = `97f3b389`（`fd8398f5` 的子提交，仅多「第八铁律」文档改动）；`github/main` = `fd8398f5`。工作区无已跟踪文件被改（仅未跟踪 `src/assets/audio/`）。tsc 报错基线现测 **170**（≤ 任务给定 176，未扩大；差异源于 HEAD 已从 fd8398f5 前进、中间提交收敛了部分报错）。
+
+### 5.1 D-C7-1「bootstrap 未接编排器」根因与修复结论（2026-10-05 通宵复核 · **已撤回上一版结案**）
+
+> ⚠️ **更正声明**：本小节上一版误判为「修复早已落地、CHECKLIST BLOCKED 是旧标注未同步」，并拿
+> `git diff HEAD` 为空当证据。该结论**错误并已撤回**——`git diff HEAD` 只证明工作区==HEAD，不证明运行时生效；
+> 且 CHECKLIST:138 与报告 §⑪ 均记录 D-C7-1 系 **release ENOSPC 真机实测发现**（非静态推断）。以下为纠正后的时间线与结论。
+
+- **缺陷性质：真机实测发现的真实缺陷。** 报告 §⑪（2026-09-26）实测留痕：
+  - 步骤 b：filler 灌满 df=100%/avail=0，`pm clear` 冷启动 `[Builtin] ❌×5 (Directory could not be created)`、`🏁 就绪 0/5`（**13:16:51**）。
+  - 步骤 c1：首轮失败后观察 **8 分钟**——无 round2/3、无 attemptsExhausted、卡片恒「资源正在下载」→ **FAIL → 缺陷 D-C7-1**。
+  - 步骤 f：删 filler 后重启（**13:20:50**）再次 `就绪 0/5`，编排器从未启动。
+  - §11.2 明确：位置 `BuiltinAssetBootstrap.ts:119-135`（bootstrap 单轮串行拷贝），修复方向「**待批，未动工**」。
+- **接线代码归属（git 双证）**：`git blame -L 145,174` 与 `git show 95748691 -- <file>` 一致证明 L145-174
+  （`startOrchestratedRetry` / `ensureBuiltinReadyWithRetry` 调用）由提交 **`95748691`（2026-09-26 16:58:25）** 以 `+` 新增引入。
+  该提交 message 只写「降噪提速 + 推荐修复」，**漏写 bootstrap/编排器**（大杂烩提交、message 不规范），但 blame/diff 是权威证据。
+- **决定性一问的答案：那次实测装的是「接线之前」的包。** 铁证 = 实测时间戳 **13:16/13:20 早于接线提交 16:58**，且 §11.2 写「待批未动工」。
+  ⇒ 旧包 `bootstrap()` 收尾无编排器调用（旧代码仅打「等待下次重试」日志即返回），故 stalled/自愈不可达、C7 c/f FAIL。
+  ⚠️ **诚实边界**：仓库内**无法锁定当时精确 versionCode**（`/tmp/c2` 实测残留已清、CHECKLIST §C0 的 vc148 是清单「将要装」的目标而非实测包）。故只断言「接线前的构建，不含 L145-174」，不编造具体 vcYYY。
+- **运行时静态审查（接线代码存在 ≠ 生效；大哥点名四疑点）**：
+  1. `failedIds` 能否收集 ENOSPC 项 → **能**：`ensureOneBuiltin` 满载下三次 `copyFileAssets` 抛错→throw→catch `return false`→bootstrap `else failedIds.push(id)`；与报告 `❌×5 / 就绪 0/5` 吻合。
+  2. App mount 时 registry 是否就绪 → **是**：`activeRetries` 为 `builtinReadiness.ts` 模块级单例 Map，无 React/异步初始化竞态。
+  3. bootstrap↔编排器时序 → **无竞态**：收尾 fire-and-forget，在 for 循环后同步发起。
+  4. `wakeBuiltinRetries()` 是否真触发 → **有真实隐患**：报告步骤 e——/data 满载会杀进程（PID 变化），HOME→重进变冷启动而非 AppState active；接线补上 registry 非空，但满载杀进程这一环境副作用仍在。
+- **仍存运行时隐患（未验证，不粉饰）**：
+  - **stalled 出现耗时可达数分钟**：`ensureBuiltinReadyWithRetry` 须到 round==fastRounds(3) 才写 stalled，每轮 `capMs=180s` + 轮间 `fastDelayMs=30s`。旧包 c1「8 分钟无 stalled」主因是无编排器；新包 stalled 亦非秒出。
+  - ~~**接线后运行时从未真机验证**~~ → **已验证（2026-10-06 模拟器）**：ENOSPC 注入探针行命中，bootstrap→编排器接线在运行时生效确认。真机复跑待执行。
+- **改动文件清单（现状快照）**：`BuiltinAssetBootstrap.ts`(190) 接线 L40-41/L145-151/L159-174；`builtinReadiness.ts`(313) 编排器 L250-313/`wakeBuiltinRetries` L214/`builtinStalledState` L186；`HomeScreen.tsx`(1829) `runBuiltinEnsure` L652+/AppState→active→wake L687-693；`App.tsx`(389) 挂载触发 bootstrap L344-348。回归锁：`BuiltinAssetBootstrap.test.ts`(169，D-C7-1 三例)/`builtinReadiness.test.ts`(283)，两套件 20 例全绿（**但只覆盖纯逻辑与 mock 接线断言，非真机运行时**）。
+
+
 
 ## 6. 已知遗留 / 待办（诚实口径）
 - Crashlytics 仅构建期集成，React 边界错误未真正进 Firebase 控制台（需改原生模块 + 注册 Package + apply google-services）。
 - SFXPlayer P0-2 修复保留在 `keep/P0-2-sfxplayer` 分支，待真机音频验证。
 - 推荐引擎 `mood` / `listeningDuration` 仍 INERT，等待真实输入源接入后激活。
 
+### 6.1 vc148 模拟器取证（2026-10-06，release vc148 / Pixel 9 Pro API37）
+
+> **环境**：Android 17 (API 37) x86_64 emulator · `com.anonymous.soundtherapyapp` v1.4.5/vc148 · 非 debuggable（第七铁律）。
+> **结论口径**：全部为模拟器取证，真机复跑前 CHECKLIST 相关项不得改为 ✅——只允许「模拟器 PASS / 真机 ⏳」。
+
+| 项 | 结果 | 判据摘录 | 备注 |
+|----|------|----------|------|
+| **D-C7-1** | **结案**（模拟器） | ENOSPC 注入下命中 `[Builtin] 🔁 1 个未就绪 → 自动进入编排式重试(快阶段→stalled→慢阶段自愈)` → 快阶段 3/3 → `标记「本地准备受阻」(attemptsExhausted)`；全程无手动点击、不回落 CDN | 原始 logcat 未单独留存，依据为本文抄录摘录 + evidence 目录 full.log |
+| **C7** stalled | ✅（模拟器） | `第 1/3 → 2/3 → 连续 3 轮未落盘 → attemptsExhausted`；慢阶段退避 60s→240s→300s 可观测 | 模拟器 ENOSPC 注入，真机待复跑 |
+| **C7** 自愈收敛 | ✅ 终态证实（模拟器） | 失败项 `city_rain_urban` 无干预回到「已就绪」→ 🏁 就绪 5/5；过程原句未单独捕获，终态通过后续冷启 `[Builtin] ✅ city_rain_urban 拷贝完成并已就绪` + `就绪 5/5` 间接证实 | 模拟器 ENOSPC 注入，真机待复跑 |
+| **C1** 内置卡断网+pm clear → Ready/100 | ✅（模拟器） | 五条走真拷贝路径 → `🏁 内置场景落盘完成：就绪 5/5`（124ms）；断网态下卡片 Ready | 证据：`scripts/forensics/evidence/emulator_release_vc148_20261006_builtin.log` |
+| **C3** 内置卡绝不显示「需要网络」 | ✅（模拟器） | ENOSPC 冷启全程 logcat（~10min）无任何 `[Builtin]` 行含「需要网络/下载失败」；5 张内置卡始终停在 downloading → ready，从未翻 error | D-NET-1 销案为「认知歧义非缺陷」（详见 §6.2） |
+| **C2** 多轮重试链路 | ⚠️ BLOCKED | `run-as` 对 release 非 debuggable 不可用 → 无法注入残缺脏文件；可用 C7 ENOSPC 等效旁证（已 PASS） | 待批 debug 包 |
+| **C4** 无效场景 id 点名 | ⚠️ BLOCKED | 编辑 AsyncStorage 依赖 `run-as` → release BLOCKED | 待批 debug 包 |
+| **C5** 非内置下载路径未崩 | ⏳ 未跑 | — | 需大哥在场操作（断网/联网切换 + 人眼确认进度条） |
+
+- **诚实遗留（不粉饰）**：
+  1. C2/C4 release 下 `run-as` 被禁，待批 debug。
+  2. C5 未跑——需大哥在场操作非内置场景下载/断网切换 + 人眼确认进度条爬升与孤儿清算。
+  3. 全部结论为**模拟器口径**（API 37 x86_64），真机 ARM / ext4 vs f2fs 下 ENOSPC 错误形态可能有差异；真机复跑前 CHECKLIST 相关项不得由 agent 改为 ✅。
+  4. `wakeBuiltinRetries` 仅接在 HomeScreen AppState 监听内：非首页场景慢阶段退避仍自愈（≤300s），「立即探测」依赖回首页——既有设计，非本轮引入。
+- **B 批 FailureLedger / Step B/C 残留清理**：未获批准，本批次**未触碰**。
+
+### 6.2 D-NET-1 · 内置卡断网时显示「需要网络 · 点按重试」（已销案：认知歧义非缺陷）
+
+| 字段 | 内容 |
+|------|------|
+| **发现时间** | 2026-10-06（大哥反馈截图，若干卡片在断网态出现橙色「需要网络 · 点按重试」） |
+| **销案结论** | **非缺陷**。截图中五卡（oriental_morning_buddha 等）经 `src/constants/audioAssets.ts:192-201` BUILTIN_SCENES 核实，均不在内置 5 id 名单内——它们是 CDN 场景。CDN 卡在断网时显示「需要网络」是**正确行为**。 |
+| **内置 5 id（唯一真相源）** | city_rain_urban / nature_deep_sea / nature_misty_forest / healing_zen_bowl / interactive_white_noise |
+| **C3 实测佐证** | vc148 模拟器 ENOSPC 冷启全程 logcat（~10min）：5 张内置卡始终停在 downloading → ready，从未翻 error/need_network；不变式成立 |
+| **代码护栏确认** | `sceneCardStatus.ts` L66：isBuiltin 短路在 offline/error 判定之前返回 downloading，逻辑不可绕过；HomeScreen L351 正确传入 isBuiltin |
+| **UX 建议（可选）** | 给内置卡添加「随包」标签或区分底色，避免用户将 CDN 卡误认为内置（P3-UX 改进项） |
+
 ## 7. 给协作 agent 的下一步建议
+
+### 7.1 明早真机验收 · 操作手册（2026-10-06）
+
+**开机第一步（确认环境，全只读）**：
+```bash
+cd ~/Documents/esonare_SoundTherapyPro
+git rev-parse --short HEAD          # 期望 97f3b389（fd8398f5 子提交）；若不同先核对
+adb devices                         # 需 ≥1 台 status=device
+npm run release:android:install     # 【第七铁律】只装 release；脚本会再校验 vc148/非 debuggable
+```
+
+**跑取证脚本（统一在 `scripts/forensics/`，共享库 `lib.sh`）**：
+```bash
+cd scripts/forensics
+./run_all.sh                        # 顺序跑 C1→C3→C5→C2→C4；C2/C4 在 release 下会 BLOCKED（需 debug）
+RUN_C7=1 ./run_all.sh               # 追加 C7（占满 /data，脚本内 EXIT trap 自动清理 filler）
+# 单跑某条：./c1_builtin_ready.sh   （每条独立采集到 /tmp/forensics/<case>/logcat.log）
+```
+- 脚本开头强制 `assert_release_build`：非 vc148/vN1.4.5 或带 DEBUGGABLE → 直接退出，不会误跑 debug。
+- 需要点按/编辑脏数据的步骤会暂停等回车（`pause_for_operator`）；每条结束打印 PASS/FAIL + 👁人眼确认清单。
+
+**看哪几行日志（判据锚点）**：
+- C1：`[Builtin] 🏁 内置场景落盘完成：就绪 5/5`（必须 5/5）；点深海后 `[HomeScreen] ✅ [内置闭环] nature_deep_sea 已落盘 → ready/100`。
+- D-C7-1（**结案关键判据**）：冷启动必须出现 `[Builtin] 🔁 N 个未就绪 → 自动进入编排式重试`——此探针行是「接线在运行时生效」的唯一证据；**上次(9-26 13:16)实测装的是接线前的包、该行缺失导致 FAIL**。随后应见 `[内置闭环] ...第 n/3 轮未落盘`→`标记「本地准备受阻」`=stalled。⏱ **stalled 非秒出**：快阶段 round1..3，最坏数分钟才出现，判读须给足时间窗（勿因 2-3 分钟内未见 stalled 即判 FAIL）。
+- C7：`[内置闭环] <id> 第 n/3 轮未落盘` → `标记「本地准备受阻」(attemptsExhausted)` = stalled；删 filler + 切后台回前台后 `[Builtin] ✅ <id> 拷贝完成并已就绪` = 自愈收敛。全程**绝不出现**「需要网络/下载失败」。
+- C4：`[AudioService] ⚠️ [TrackChanged] 无效场景 id: life_rain_urban` + `非法 id=life_rain_urban`（null 仍点名）。
+
+**收尾**：逐条把 PASS/FAIL + 人眼确认结果写回 `docs/CHECKLIST.md`（本批次守约未改，状态仅允许 ⏳ 待真机 / 大哥手勾 ✅）；C2/C4 若确定走 debug 排查，先在此文件顶部报备。
+
+### 7.2 通用建议
 - 若任务涉及「让 AI 推荐更聪明」：先解决**真实情绪输入源**（问卷/穿戴/文本情绪识别），再考虑重新启用 `experiments/laya/`，否则命中率仍卡随机水平。
 - 若任务涉及音频无声/切换异常类 bug：优先查 `docs/reports/` 与 memory 标签 `esonare-soundtherapy-pro` 的历史结论，避免重复诊断。
 
