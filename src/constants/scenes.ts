@@ -73,7 +73,7 @@ const isBackgroundImageAvailable = (localPath: string): boolean => {
 // 本地背景图存储目录（与 audioAssets.ts 中的 LOCAL_RESOURCE_PATH 一致）
 const LOCAL_BG_BASE = `${RNFS.DocumentDirectoryPath}/audio_resources`;
 
-export type SceneCategory = 'Nature' | 'Healing' | 'Brainwave' | 'Life' | 'WesternChurch' | 'Oriental';
+export type SceneCategory = 'Nature' | 'Healing' | 'Brainwave' | 'Life' | 'WesternChurch' | 'Oriental' | 'Sleep';
 
 export class Scene {
   id: string;
@@ -170,6 +170,11 @@ const backgrounds: Record<SceneCategory, { source: any; color: string }> = {
     source: require('../assets/images/scenes/buddha_morning.webp'),
     color: '#8b5e3c',
   },
+  'Sleep': {
+    // TODO: Sleep 分类暂无专属分类背景图，先用 sleep_thumbnail.webp 占位（后续替换为正式睡眠主题图）
+    source: require('../assets/images/scenes/sleep_thumbnail.webp'),
+    color: '#3d4a6b',
+  },
 };
 
 // 【🔥 v1.4.3 修复】西方教会场景独立缩略图映射（Release 包使用 require() 静态资源）
@@ -212,6 +217,8 @@ const getCategory = (cat: string): SceneCategory => {
       return 'WesternChurch';
     case 'oriental':
       return 'Oriental';
+    case 'sleep':
+      return 'Sleep';
     default:
       return 'Nature';
   }
@@ -288,6 +295,15 @@ const CITY_RAIN_THUMBNAIL_MAP: Record<string, any> = {
   city_rain_urban: require('../assets/scenes/starlit_wilderness.webp'),
 };
 
+// 【🆕 Sleep 助眠】4 个一级场景专属缩略图（require 静态资源，Release 包直接可用）
+// TODO: Sleep 分类入口暂无专属背景图，分类占位用 sleep_thumbnail.webp（见 backgrounds['Sleep']）
+const SLEEP_THUMBNAIL_MAP: Record<string, any> = {
+  sleep_sink_in: require('../assets/images/scenes/sink_in.webp'),
+  sleep_slow_down: require('../assets/images/scenes/slow_down.webp'),
+  sleep_deep_glow: require('../assets/images/scenes/deep_glow.webp'),
+  sleep_step_by_step: require('../assets/images/scenes/step_by_step.webp'),
+};
+
 export const getSceneBackground = (sceneId: string, category: SceneCategory) => {
   if (NEW_NATURE_BG_FALLBACK[sceneId]) {
     return NEW_NATURE_BG_FALLBACK[sceneId];
@@ -332,6 +348,11 @@ export const getSceneBackground = (sceneId: string, category: SceneCategory) => 
     return CITY_RAIN_THUMBNAIL_MAP[sceneId];
   }
 
+  // 【🆕 Sleep 助眠】专属缩略图
+  if (SLEEP_THUMBNAIL_MAP[sceneId]) {
+    return SLEEP_THUMBNAIL_MAP[sceneId];
+  }
+
   const bg = backgrounds[category];
   return bg?.source || null;
 };
@@ -362,6 +383,12 @@ const SCENE_ORDER: Record<string, number> = {
   // Brainwave 脑波场景 (order 31-40)
   brainwave_alpha: 31,
   brainwave_delta: 32,
+
+  // Sleep 助眠场景 (order 35-38，Esonare EQ 新增)
+  sleep_sink_in: 35,
+  sleep_slow_down: 36,
+  sleep_deep_glow: 37,
+  sleep_step_by_step: 38,
   
   // Interactive 交互场景 (order 41-50)
   interactive_white_noise: 41,
@@ -424,6 +451,10 @@ export const SCENES: Scene[] = AUDIO_MANIFEST
       'oriental_zen_monastery',
       'oriental_tibetan_bowl',
       'oriental_morning_buddha',
+      'sleep_sink_in',
+      'sleep_slow_down',
+      'sleep_deep_glow',
+      'sleep_step_by_step',
     ];
 
     let isBase = false;

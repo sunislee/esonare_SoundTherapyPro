@@ -83,6 +83,7 @@ const CATEGORY_ICONS: Record<string, string> = {
   'Healing': '💜',
   'Brainwave': '🧠',
   'Life': '🏠',
+  'Sleep': '🌙',
 };
 
 const getCategoryIcon = (category: string): string => {
@@ -97,6 +98,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   'Healing': 'rgba(160, 130, 200, 0.12)',
   'Brainwave': 'rgba(100, 150, 200, 0.12)',
   'Life': 'rgba(200, 160, 130, 0.12)',
+  'Sleep': 'rgba(120, 130, 190, 0.12)',
 };
 
 const getCategoryColor = (category: string): string => {
@@ -921,7 +923,7 @@ export const HomeScreen: React.FC = () => {
     }, [])
   );
 
-  const CATEGORY_PRIORITY = ['Oriental', 'WesternChurch', 'Healing', 'Nature', 'Life', 'Brainwave'];
+  const CATEGORY_PRIORITY = ['Oriental', 'WesternChurch', 'Healing', 'Nature', 'Life', 'Brainwave', 'Sleep'];
   const groupedScenes = useMemo(() => {
     return CATEGORY_PRIORITY.map(cat => ({
       title: cat,

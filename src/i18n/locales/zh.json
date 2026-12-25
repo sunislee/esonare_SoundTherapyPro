@@ -17,7 +17,8 @@
     "life": "生活角落",
     "interactive": "氛围点缀",
     "westernchurch": "西方教会",
-    "oriental": "东方禅意"
+    "oriental": "东方禅意",
+    "sleep": "夜间助眠"
   },
   "actions": {
     "play": "播放",
@@ -337,7 +338,8 @@
       "Brainwave": "脑波",
       "Life": "生活",
       "Oriental": "东方禅意",
-      "WesternChurch": "西方教会"
+      "WesternChurch": "西方教会",
+      "Sleep": "助眠"
     }
   },
   "miniPlayer": {
@@ -497,7 +499,11 @@
     "oriental_zen_monastery": { "title": "禅意寺院", "desc": "古刹钟声，心如止水" },
     "oriental_tibetan_bowl": { "title": "西藏颂钵", "desc": "高频共振，净化心灵" },
     "oriental_morning_buddha": { "title": "晨钟佛音", "desc": "晨钟暮鼓，禅意深远" },
-    "city_rain_urban": { "title": "城市夜雨", "desc": "深夜都市的雨声，车流与人声交织" }
+    "city_rain_urban": { "title": "城市夜雨", "desc": "深夜都市的雨声，车流与人声交织" },
+    "sleep_sink_in": { "title": "沉入", "desc": "缓缓沉入意识深处，让身体彻底放松" },
+    "sleep_slow_down": { "title": "慢慢下沉", "desc": "节奏渐缓，带你慢慢沉入梦乡" },
+    "sleep_deep_glow": { "title": "深夜的光晕", "desc": "深夜柔和光晕，陪伴你安然入睡" },
+    "sleep_step_by_step": { "title": "一步一步地睡", "desc": "跟随引导，一步一步放松入睡" }
   },
   "disclaimer": {
     "title": "健康声明",

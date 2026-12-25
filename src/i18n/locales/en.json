@@ -17,7 +17,8 @@
     "life": "Life Corners",
     "interactive": "Ambient Decor",
     "westernchurch": "Western Church",
-    "oriental": "Oriental Zen"
+    "oriental": "Oriental Zen",
+    "sleep": "Sleep"
   },
   "actions": {
     "play": "Play",
@@ -338,7 +339,8 @@
       "Brainwave": "Brainwave",
       "Life": "Life",
       "Oriental": "Oriental Zen",
-      "WesternChurch": "Western Church"
+      "WesternChurch": "Western Church",
+      "Sleep": "Sleep"
     }
   },
   "miniPlayer": {
@@ -498,7 +500,11 @@
     "oriental_zen_monastery": { "title": "Zen Monastery", "desc": "Ancient temple bells, calm mind" },
     "oriental_tibetan_bowl": { "title": "Tibetan Bowl", "desc": "High-frequency resonance, purify the soul" },
     "oriental_morning_buddha": { "title": "Morning Buddha", "desc": "Morning bells and evening drums, deep zen" },
-    "city_rain_urban": { "title": "City Night Rain", "desc": "Rain over the sleeping city, cars and distant chatter" }
+    "city_rain_urban": { "title": "City Night Rain", "desc": "Rain over the sleeping city, cars and distant chatter" },
+    "sleep_sink_in": { "title": "Sink In", "desc": "Slowly sink into the depths and let the body fully relax" },
+    "sleep_slow_down": { "title": "Slow Down", "desc": "A gradual rhythm carrying you slowly into sleep" },
+    "sleep_deep_glow": { "title": "Deep Glow", "desc": "A soft midnight glow to ease you into rest" },
+    "sleep_step_by_step": { "title": "Step by Step", "desc": "Follow the guide and drift off step by step" }
   },
   "disclaimer": {
     "title": "Health Disclaimer",

@@ -15,7 +15,8 @@
     "brainwave": "脳波集中",
     "life": "生活の片隅",
     "interactive": "環境音",
-    "westernchurch": "西洋教会"
+    "westernchurch": "西洋教会",
+    "sleep": "安眠"
   },
   "actions": {
     "play": "再生",
@@ -289,7 +290,11 @@
     "western_church_morning_bell": { "title": "朝の祈りの鐘", "desc": "修道院の朝の鐘" },
     "western_church_holy_waves": { "title": "神聖な光の流れ", "desc": "光と音の霊的な交わり" },
     "western_church_forest_echo": { "title": "石の回廊の残響", "desc": "古い修道院の反響" },
-    "western_church_urban_chant": { "title": "揺れるキャンドルの瞑想", "desc": "キャンドルの中の静かな聖歌" }
+    "western_church_urban_chant": { "title": "揺れるキャンドルの瞑想", "desc": "キャンドルの中の静かな聖歌" },
+    "sleep_sink_in": { "title": "沈み込む", "desc": "ゆるやかに意識の奥へ沈み、体を完全にリラックス" },
+    "sleep_slow_down": { "title": "ゆっくりと沈む", "desc": "ゆるやかなテンポが、眠りへと導く" },
+    "sleep_deep_glow": { "title": "深夜の光輪", "desc": "深夜に広がるやわらかな光が、安らかな眠りに寄り添う" },
+    "sleep_step_by_step": { "title": "一歩ずつ眠る", "desc": "ガイドに従い、一歩ずつ緊張を緩めて眠りへ" }
   },
   "disclaimer": {
     "title": "健康に関する免責事項",

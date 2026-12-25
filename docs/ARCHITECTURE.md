@@ -3,8 +3,8 @@
 > 本文件是面向人类开发者与 **AI 协作 agent（如 unsloth）** 的统一总览入口。
 > 目标：让任何新加入的协作者一次读完后，能准确掌握「用了什么栈、代码怎么分层、当前进展到哪、有哪些坑与约束」。
 >
-> - 最后更新：2026-10-06（vc148 模拟器取证：D-C7-1 结案 / C1✅ / C3✅ / D-NET-1 销案 / C7 stalled ✅）
-> - App 版本：**1.4.5 / versionCode 148**（vc148 已就绪待提交 Google Play，本批次不再 bump）
+> - 最后更新：2026-12-25（新增 Sleep 助眠分类及 4 个一级场景，见 §5）
+> - App 版本：**1.4.5 / versionCode 148**（vc148 已就绪待提交 Google Play，本批次不再 bump；版本对齐留待合回 main 时处理）
 > - 包名：`com.anonymous.soundtherapyapp` ｜ displayName：心声冥想
 > - 数据来源：`package.json`、`app.json`、`CHANGELOG.md`、`src/` 实测目录结构。修改代码后请同步本文件对应小节。
 
@@ -104,6 +104,7 @@ src/
 
 ## 5. 当前进展与版本
 
+- **Sleep 助眠分类上线（2026-12-25）**：新增第 7 个一级分类 `Sleep`（`SceneCategory` 类型扩展、HomeScreen `CATEGORY_PRIORITY` 末位追加、图标 🌙），下挂 4 个一级场景卡片（不设大场景入口、不入 `SMALL_SCENE_IDS`）：`sleep_sink_in`(order 35) / `sleep_slow_down`(36) / `sleep_deep_glow`(37) / `sleep_step_by_step`(38)。音频 `sleep/*.m4a`（CDN 下载；AUDIO_MANIFEST.size 与 ASSET_LIST.expectedSize 均按源文件实际字节数填写，合计约 7.55MB）；缩略图为 `src/assets/images/scenes/{sink_in,slow_down,deep_glow,step_by_step}.webp`（`SLEEP_THUMBNAIL_MAP` require 静态资源）+ `sleep_thumbnail.webp` 作分类占位图（TODO：待正式睡眠主题背景图）。三语 i18n 已补齐（zh/en 含 `soundscape.categories.Sleep`；ja 无 soundscape 段属既有缺口，未新建）。⚠️ 真机可播前提：`sleep/` 目录 4 个 m4a 需先上传 `sunislee/sound-therapy-assets` 仓库。tsc 基线 0 错误，改后复测 0 新增。
 - **1.4.4 / vc147（2026-09-15，Google Play 热修）**：恢复被污染文本吞掉的 `addSleepTimerListener`/`addSmallScenesListener`；修 `MultiTrackAudioService` 未定义 `volumeStep`、Mixer 路由名、下载弹窗裸 key（补三语 `download.message`）、`AudioContext` 重复键；恢复 Crashlytics 构建期集成 + GlobalErrorBoundary 接入。tsc 报错 182 → 176。
 - 近期专题报告：`docs/architecture/2026-09-25-invalid-scene-id-and-builtin-readiness.md`、`docs/reports/2026-09-25-ghost-tabs-and-zero-percent.md`、`docs/reports/2026-09-26-b-batch-failure-ledger-proposal.md`。
 - 基线快照：`docs/baseline-2026-0915.md`。
@@ -176,6 +177,44 @@ src/
 | **C3 实测佐证** | vc148 模拟器 ENOSPC 冷启全程 logcat（~10min）：5 张内置卡始终停在 downloading → ready，从未翻 error/need_network；不变式成立 |
 | **代码护栏确认** | `sceneCardStatus.ts` L66：isBuiltin 短路在 offline/error 判定之前返回 downloading，逻辑不可绕过；HomeScreen L351 正确传入 isBuiltin |
 | **UX 建议（可选）** | 给内置卡添加「随包」标签或区分底色，避免用户将 CDN 卡误认为内置（P3-UX 改进项） |
+
+### 6.3 本次代码审查优化清单（2026-12-25 · 仅盘点，未改业务代码）
+
+> 验证基线：`npx tsc --noEmit` 0 错误；`npm test -- --runInBand` 21 suites / 166 tests 全绿；`npx eslint .` 退出 1，共 231 error + 160 warning（391 条）。以下按优先级排序，建议逐项单独改动并验证。
+
+#### 高优先级
+
+1. **崩溃上报链路未真正接通**
+   - 证据：`MainApplication.kt` 未注册 `CrashReportPackage`；`CrashReportModule.logException` 只走 Bugly 反射且未集成时直接返回；`android/app/build.gradle` 的 google-services 插件仍注释。
+   - 风险：JS `GlobalErrorBoundary` 上报可能只落到 `console.warn`，线上无法定位 React 错误。
+   - 建议：注册 Package、接入 Firebase Crashlytics `recordException`（或按渠道接 Bugly）、启用 google-services，并用 release 包验证。
+
+2. **下载链路仍有多套实现**
+   - 证据：`DownloadService.ts` 头部明确旧/新引擎并存并写同一 `audio_resources`；`App.tsx:95-238` 又有背景图独立下载逻辑；`App.tsx` 还保留未使用的 `DownloadService` import。
+   - 风险：并发写同一临时文件/路径，进度、断点续传和故障转移语义容易漂移。
+   - 建议：以 `DownloaderService` 为目标，按既有 `@architecture-constraint` 逐个迁移调用点，再删除旧实现；先补并发回归测试。
+
+3. **ESLint 当前不通过**
+   - 证据：231 error + 160 warning；主要为 169 unused vars、61 hooks deps、1 个缺失 rule（`jest.transformer.js` 的 `import/no-dynamic-require` disable）。
+   - 建议：先修真实问题和规则配置，不机械 auto-fix hooks；清理 `App.tsx` 未用 import/state，再把 lint 接入 CI。
+
+4. **版本号存在硬编码回退**
+   - 证据：`App.tsx:241` 使用 `NativeModules?.PackageInfo?.versionCode || 141`，当前为 vc149，且仓库未找到 PackageInfo 原生模块。
+   - 风险：回退到旧版本号会影响升级重置逻辑。
+   - 建议：改用构建注入版本/BuildConfig，或注册并测试版本模块，删除硬编码 141。
+
+#### 中优先级
+
+5. **超长文件拆分**：`AudioService.ts` 4772 行/约 50 个方法，`HomeScreen.tsx` 1838 行，`DownloaderService.ts` 1202 行。按播放、定时、环境音、EQ、下载等域拆分，保留架构约束和回归测试。
+6. **类型收紧**：`Scene`、`DownloadService`、`AudioContext` 有多处 `any`；定义 manifest/resource/navigation/image source 类型，减少运行时错误被 tsc 掩盖。
+7. **CI 质量门禁缺失**：`.github/workflows/static.yml` 只部署 Pages，且首行疑似粘贴成 URL；建议修正 `name`，增加 tsc/Jest/lint jobs（lint 先修复后阻断）。
+8. **依赖与锁文件不一致**：`package-lock.json` 还是 1.4.2 并含已清理依赖，`pnpm-lock.yaml` 又存在；README 写 yarn 但无 `yarn.lock`；`.npmrc` 有 unsupported `shamefully-hoist` 和 HTTP registry。建议统一 pnpm，重新生成锁文件，改 HTTPS，确认 axios 等零引用依赖后清理。
+9. **场景数据字段错误/冗余**：`scenes.ts:446` 的 `backgroundUrl` 被赋为音频 URL，且全仓仅类内使用；建议删除或接真实背景资源，并补充类型测试。
+
+#### 低优先级 / 发布治理
+
+10. **发布配置治理**：`android/app/google-services.json` 已被 Git 跟踪；建议确认团队策略，必要时移出仓库并由 CI 注入。release keystore 已被 `.gitignore` 忽略，继续保持。
+11. **文档同步**：本文部分依赖描述（如 `react-native-background-actions`）与 `package.json` 不一致，`AudioService` 行数也已变化；后续改动时以实际代码为准并同步本文。
 
 ## 7. 给协作 agent 的下一步建议
 

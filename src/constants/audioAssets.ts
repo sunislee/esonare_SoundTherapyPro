@@ -120,6 +120,12 @@ export const AUDIO_MANIFEST = [
   // ── Esonare EQ 新场景（CDN 下载，运行时从资源仓库拉取）──
   { id: 'city_rain_urban', filename: 'city_rain/roofusj.m4a', category: 'life', title: 'scenes.city_rain_urban.title', description: 'scenes.city_rain_urban.desc', size: 6041646 },
 
+  // ── Sleep 助眠场景（4 个一级场景，Esonare EQ 新增；CDN 下载，需先上传 sleep/ 目录到资源仓库）──
+  { id: 'sleep_sink_in', filename: 'sleep/sink_in.m4a', category: 'sleep', title: 'scenes.sleep_sink_in.title', description: 'scenes.sleep_sink_in.desc', size: 1980533 },
+  { id: 'sleep_slow_down', filename: 'sleep/slow_down.m4a', category: 'sleep', title: 'scenes.sleep_slow_down.title', description: 'scenes.sleep_slow_down.desc', size: 1160608 },
+  { id: 'sleep_deep_glow', filename: 'sleep/deep_glow.m4a', category: 'sleep', title: 'scenes.sleep_deep_glow.title', description: 'scenes.sleep_deep_glow.desc', size: 2248154 },
+  { id: 'sleep_step_by_step', filename: 'sleep/step_by_step.m4a', category: 'sleep', title: 'scenes.sleep_step_by_step.title', description: 'scenes.sleep_step_by_step.desc', size: 2147593 },
+
   // 8 轨音频资源（降噪实验室 EQ 调节用）
   // 【🔥 回归修复】恢复 8 条 balanced track 条目。
   // 66edb405 误将这 8 条替换为单文件 8track_balanced_m4a，但 NoiseResourceChecker 与 8TrackAudioService
@@ -247,6 +253,12 @@ export const ASSET_LIST = [
   { id: 'oriental_tibetan_bowl', expectedSize: 595869 },     // zen/zen_bowl.mp3
   { id: 'oriental_morning_buddha', expectedSize: 822079 },  // zen/zen_hum.m4a (sacred bell temple)
   { id: 'city_rain_urban', expectedSize: 6041646 },        // city_rain/roofusj.m4a (城市夜雨)
+
+  // Sleep 助眠场景（4 个一级场景，与 AUDIO_MANIFEST 一一对应；expectedSize = 源文件实际字节数）
+  { id: 'sleep_sink_in', expectedSize: 1980533 },      // sleep/sink_in.m4a (沉入)
+  { id: 'sleep_slow_down', expectedSize: 1160608 },    // sleep/slow_down.m4a (慢慢下沉)
+  { id: 'sleep_deep_glow', expectedSize: 2248154 },    // sleep/deep_glow.m4a (深夜的光晕)
+  { id: 'sleep_step_by_step', expectedSize: 2147593 }, // sleep/step_by_step.m4a (一步一步地睡)
   
   { id: 'western_church_gregorian', expectedSize: 427392 },    // 实际：427KB
   { id: 'western_church_morning_bell', expectedSize: 194690 }, // 实际：195KB
