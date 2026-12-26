@@ -1918,6 +1918,14 @@ class AudioService {
         
         console.log(`[AudioService] 🎬✨ [无缝切换] 开始！${this.currentBaseScene.id} → ${nextScene.id}`);
         console.log('[AudioService] 🎬✨ 策略：淡出(1.5s) → reset → 加载预缓存 → 淡入(1.5s)');
+
+        // 【D2 修复】seamlessSwitch 不走 playScene，record-shop 音频层转换必须自行处理：
+        // 离开 record_shop 必须 stop vinyl/SFX（否则泄漏）。此处 currentBaseScene 仍是
+        // 切换前场景（赋值在下方），判定基准正确
+        if (this.currentBaseScene?.id === 'life_record_shop') {
+          await recordShopAudioManager.stop();
+          this.resetAutoEnvironmentDetection();
+        }
         
         // ═══════════════════════════════════════════════════
         // 【Phase 1】淡出旧音频（1500ms）
@@ -1977,6 +1985,14 @@ class AudioService {
         console.log('[AudioService] 🔼 [Phase 3/3] 淡入新音 (1500ms)...');
         await this.fadeInVolume(1500);
         console.log('[AudioService] ✅ [Phase 3/3] 新音淡入完成');
+
+        // 【D2 修复】进入 record_shop 启动 vinyl crackle + 随机 SFX（镜像 playScene 尾部逻辑）
+        if (nextScene.id === 'life_record_shop' && this._isReady) {
+          const rainVol = recordShopAudioManager.getLayerVolume('rain');
+          await TrackPlayer.setVolume(rainVol);
+          this.disableAutoEnvironmentDetection();
+          await recordShopAudioManager.start();
+        }
         
         // 更新最终状态
         this.isActuallyPlaying = true;
@@ -2064,7 +2080,7 @@ class AudioService {
       }
     }
 
-  async playScene(scene: Scene, options?: { triggerLoading?: boolean; skipNotify?: boolean }) {
+  async playScene(scene: Scene, options?: { triggerLoading?: boolean; skipNotify?: boolean; prevSceneId?: string | null }) {
     if (!scene || !scene.filename) return;
 
     console.log(`[AudioService] 🎬 [playScene] 开始！目标: ${scene.id}`);
@@ -2079,7 +2095,10 @@ class AudioService {
     
     // 【🔑 修复 #1】保存前一个场景 ID，用于后续停止逻辑判断
     // 必须在 this.currentBaseScene 被修改之前保存
-    const prevSceneId = this.currentBaseScene?.id;
+    // 【D2 修复】调用方显式传入的切换前场景 ID 优先：switchSoundscape / togglePlayback
+    // 在调用 playScene 前已把 currentBaseScene 赋值为目标场景，此处再读会拿错值
+    // （导致进入 record_shop 误触 stop、离开 record_shop 漏停 → vinyl 泄漏）
+    const prevSceneId = options?.prevSceneId !== undefined ? options.prevSceneId : this.currentBaseScene?.id;
 
     try {
       // ══════════════════════════════════════════
@@ -3539,11 +3558,15 @@ removeListener(l: () => void) { this.listeners.delete(l); }
       }
       this.isActuallyPlaying = false;
       
+            // 【D2 修复】保存切换前场景 ID：紧随其后的赋值会把 currentBaseScene 改成目标，
+      // playScene 的 record_shop 停止分支判定必须用本值
+      const prevSceneIdBeforeSwitch = this.currentBaseScene?.id;
+
       this.currentBaseScene = scene;
-      this.notifyListeners();
       
+      this.notifyListeners();
       console.log('[AudioService] 🎵 [Phase 3] 加载新音频...');
-      await this.playScene(scene);
+      await this.playScene(scene, { prevSceneId: prevSceneIdBeforeSwitch ?? null });
       
       console.log(`[AudioService] 🎵 [Phase 3] 新音频已就绪！耗时: ${Date.now() - startTime}ms`);
       
@@ -3629,6 +3652,8 @@ removeListener(l: () => void) { this.listeners.delete(l); }
       console.log(`[AudioService] togglePlayback: 播放新场景或继续播放`);
       
       // 【关键修复】在没有音频播放时，强制更新状态为播放中
+      // 【D2 修复】保存切换前场景 ID（下方可能把 currentBaseScene 赋值为目标）
+      const prevSceneIdBeforeToggle = this.currentBaseScene?.id;
       if (!currentPlayingTrackId) {
         console.log(`[AudioService] 没有音频播放，强制更新状态为播放中`);
         this.isActuallyPlaying = true;
@@ -3637,7 +3662,7 @@ removeListener(l: () => void) { this.listeners.delete(l); }
       }
       
       // 【关键修复】禁止提前更新状态，由playScene内部在音频加载成功后更新
-      await this.playScene(scene);
+      await this.playScene(scene, { prevSceneId: prevSceneIdBeforeToggle ?? null });
     }
   }
 

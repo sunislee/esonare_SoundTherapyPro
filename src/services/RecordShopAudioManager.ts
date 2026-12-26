@@ -92,6 +92,13 @@ class RecordShopAudioManager {
         cracklePath = getDownloadUrl('life_record_shop_vinyl_crackle')[0];
       }
 
+      // 【D2 修复】exists await 回包后复查 isActive：若 stop() 在 await 窗口到达
+      // （start 未完成用户已离开 record_shop），不再起播，避免 crackle 泄漏在播
+      if (!this.isActive) {
+        console.log('[RecordShopAudioManager] ⚠️ start 被 stop 中断（exists 窗口），放弃起播');
+        return;
+      }
+
       if (!cracklePath) {
         console.error('[RecordShopAudioManager] ❌ 无法获取 vinyl crackle 音频路径');
         return;
@@ -100,6 +107,18 @@ class RecordShopAudioManager {
       await this.sfxPlayer.play(cracklePath, VINYL_CRACKLE_SOUND_ID);
       this.sfxPlayer.setVolume(VINYL_CRACKLE_SOUND_ID, this.volumes.vinyl);
       console.log('[RecordShopAudioManager] ✅ Vinyl crackle 循环播放已启动');
+
+      // 【D2 修复】play await 回包后复查 isActive：若 stop() 在起播窗口到达，
+      // crackle 已实际起播 → 必须补停，避免离开后残留声音
+      if (!this.isActive) {
+        console.log('[RecordShopAudioManager] ⚠️ start 被 stop 中断（play 窗口），补停 crackle');
+        try {
+          this.sfxPlayer.stop(VINYL_CRACKLE_SOUND_ID);
+        } catch (e) {
+          console.error('[RecordShopAudioManager] ❌ 补停 vinyl crackle 失败:', e);
+        }
+        return;
+      }
 
       this.scheduleRandomSFX();
       console.log('[RecordShopAudioManager] ✅ 随机 SFX 定时器已启动');

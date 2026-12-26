@@ -163,7 +163,9 @@ describe('switchSoundscape · 快速切换合并 v3.0', () => {
     // 最终只播第 5 个：第一轮切 scene1，finally 补切 scene5 → playScene 共 2 次
     expect(svc.currentBaseScene?.id).toBe('scene5');
     expect(playSceneSpy).toHaveBeenCalledTimes(2);
-    expect(playSceneSpy).toHaveBeenLastCalledWith(scenes[4]);
+    // D2 修复后 playScene 带第二参 {prevSceneId}：断言取末次调用的首参（场景对象）
+    const lastPlayCall = playSceneSpy.mock.calls[playSceneSpy.mock.calls.length - 1];
+    expect(lastPlayCall[0]).toEqual(scenes[4]);
     // 淡出只在"真正在播"的第一轮发生（补切轮 isActuallyPlaying 已为 false）
     expect(fadeOutSpy).toHaveBeenCalledTimes(1);
     expect(fadeOutSpy).toHaveBeenCalledWith(300);   // 默认淡出 300ms
@@ -273,7 +275,7 @@ describe('switchSoundscape · 手动优先调度（持锁路径不得丢失手�
     // 修复期望：finally 消费 pending → 补切 manualScene → 最终播手动目标
     expect(svc.currentBaseScene?.id).toBe('manualScene');
     expect(playSceneSpy).toHaveBeenCalledTimes(1);
-    expect(playSceneSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'manualScene' }));
+    expect(playSceneSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'manualScene' }), expect.anything());
     expect(svc.pendingSwitch).toBeNull();
   });
 
@@ -299,7 +301,7 @@ describe('switchSoundscape · 手动优先调度（持锁路径不得丢失手�
     // 修复期望：漫游让位给排队中的手动请求 → 最终播 manualScene，roamScene 从未被播放
     expect(svc.currentBaseScene?.id).toBe('manualScene');
     expect(playSceneSpy.mock.calls.some((c: any[]) => c[0]?.id === 'roamScene')).toBe(false);
-    expect(playSceneSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'manualScene' }));
+    expect(playSceneSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'manualScene' }), expect.anything());
   });
 
   it('T-C: executeRoamSwitch setRepeatMode 空档内完成的手动切换不被漫游目标覆盖', async () => {
