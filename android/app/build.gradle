@@ -107,9 +107,9 @@ android {
         }
         release {
             storeFile file('my-release-key.keystore')
-            storePassword 'esonare123'
+            storePassword project.property('MYAPP_RELEASE_STORE_PASSWORD')
             keyAlias 'my-key-alias'
-            keyPassword 'esonare123'
+            keyPassword project.property('MYAPP_RELEASE_KEY_PASSWORD')
         }
     }
     buildTypes {
