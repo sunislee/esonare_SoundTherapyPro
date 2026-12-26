@@ -96,6 +96,18 @@ const HOST_COOLDOWN_MS = 5 * 60_000;
 const CIRCUIT_BREAKER_THRESHOLD = 3;         // 本轮连续 N 个文件终态失败 → 熔断自动批量
 const CIRCUIT_RESUME_COOLDOWN_MS = 60_000;   // 【req#4】熔断后确定性的冷却时长，到期真正重放队列
 
+// ════════════════════════════════════════════════════════════
+// 【速度感知 · 2026-12-26 · 方案A】健康度从"只看成败"升级为"也看吞吐"：
+//   旧机制只有死源(连续失败)才进冷却；"慢而活"的源(ghproxy.net 12-26 实测退化到 ~55KB/s)
+//   只要在传输预算内能成功就永远不算失败、永不降位、永远霸占主源。
+//   现：某源连续 2 次成功下载吞吐低于阈值 → 与失败同等处理：进 HOST_COOLDOWN_MS 冷却并降位。
+//   原有失败冷却 / 熔断 / 退避逻辑与阈值一律不动。
+// ════════════════════════════════════════════════════════════
+const SLOW_SPEED_THRESHOLD_BPS = 80 * 1024;   // 慢源判定线 80KB/s（12-26 实测：ghproxy.net≈55 慢、jsdelivr≈159、gh-proxy.com≈208 快）
+const SLOW_STRIKES_THRESHOLD = 2;              // 连续慢速次数阈值（与 HOST_FAIL_THRESHOLD 同构）
+const MIN_SPEED_SAMPLE_BYTES = 32 * 1024;      // <32KB 的文件 TTFB 占比过大，不参与速度判定（只看成败），避免小文件噪声
+const DEFAULT_ESTIMATE_SPEED_BPS = 100 * 1024; // 【D1】无历史吞吐样本时的默认估算均速（100KB/s，介于实测慢源 55 与快源 208 之间）
+
 /** arrayBuffer 回退读预算：按最低可行速率 ~16KB/s 由 Content-Length 估算。【req#2】下限 ≥45s(原30s)，慢源大文件不被过早掐断；上限 5min 兜底防死锁 */
 const bodyReadBudget = (bytes: number): number =>
     Math.min(300_000, Math.max(BODY_READ_MIN_BUDGET_MS, Math.round((bytes / 16_384) * 1000)));
@@ -103,22 +115,47 @@ const bodyReadBudget = (bytes: number): number =>
 /**
  * 纯 JS 二进制 → base64（标准表驱动，逐 3 字节分组）。
  * RN (Hermes) 无全局 btoa；旧代码 `btoa || identity` 兜底会把原始二进制字符串按 'base64' 编码写入，产出损坏文件。
+ * 【D3 · 2026-12-26】分块编码：每 8KB 块编码完整 3 字节组（块尾 ≤2 字节余数 carry 到下一块保持组对齐），
+ *   块结果 push 进数组、最后 join——替代全程 string +=（旧实现对 7MB 文件在 Hermes 上 ~240 万次 +=，
+ *   秒级 CPU 与字符串扩容抖动）。输出与旧实现逐字节一致，由 __tests__/bytesToBase64.test.ts 一致性回归锁死。
+ *   导出仅为单元测试可见（一致性对拍），业务调用方不变。
  */
-const bytesToBase64 = (bytes: Uint8Array): string => {
+export const bytesToBase64 = (bytes: Uint8Array): string => {
     const CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-    let out = '';
-    for (let i = 0; i < bytes.length; i += 3) {
-        const b0 = bytes[i];
-        const hasB1 = i + 1 < bytes.length;
-        const hasB2 = i + 2 < bytes.length;
-        const b1 = hasB1 ? bytes[i + 1] : 0;
-        const b2 = hasB2 ? bytes[i + 2] : 0;
-        out += CHARS[b0 >> 2];
-        out += CHARS[((b0 & 0x3) << 4) | (b1 >> 4)];
-        out += hasB1 ? CHARS[((b1 & 0xF) << 2) | (b2 >> 6)] : '=';
-        out += hasB2 ? CHARS[b2 & 0x3F] : '=';
+    const CHUNK_SIZE = 8192; // 8KB/块（非 3 的倍数，余数经 carry 对齐，不影响分组边界）
+    const out: string[] = [];
+    let carry: number[] = []; // 块间余数（0~2 字节）
+    for (let start = 0; start < bytes.length; start += CHUNK_SIZE) {
+        const end = Math.min(start + CHUNK_SIZE, bytes.length);
+        const block: number[] = carry.length > 0
+            ? carry.concat(Array.from(bytes.subarray(start, end)))
+            : Array.from(bytes.subarray(start, end));
+        const fullGroups = Math.floor(block.length / 3);
+        const used = fullGroups * 3;
+        carry = block.length > used ? block.slice(used) : [];
+        if (fullGroups === 0) continue; // 整块皆余数，并入下一块
+        let chunk = '';
+        for (let i = 0; i < used; i += 3) {
+            const b0 = block[i];
+            const b1 = block[i + 1];
+            const b2 = block[i + 2];
+            chunk += CHARS[b0 >> 2];
+            chunk += CHARS[((b0 & 0x3) << 4) | (b1 >> 4)];
+            chunk += CHARS[((b1 & 0xF) << 2) | (b2 >> 6)];
+            chunk += CHARS[b2 & 0x3F];
+        }
+        out.push(chunk);
     }
-    return out;
+    // 尾部余数（<3 字节）：与旧实现 hasB1/hasB2 分支逐字符一致的 padding 语义
+    if (carry.length === 1) {
+        const b0 = carry[0];
+        out.push(CHARS[b0 >> 2] + CHARS[(b0 & 0x3) << 4] + '==');
+    } else if (carry.length === 2) {
+        const b0 = carry[0];
+        const b1 = carry[1];
+        out.push(CHARS[b0 >> 2] + CHARS[((b0 & 0x3) << 4) | (b1 >> 4)] + CHARS[(b1 & 0xF) << 2] + '=');
+    }
+    return out.join('');
 };
 
 // 下载状态
@@ -147,8 +184,12 @@ class DownloaderService {
   private circuitOpen = false;
   /** 【item2 熔断】冷却续跑定时器（单例生命周期）。 */
   private resumeTimer: ReturnType<typeof setTimeout> | null = null;
-  /** 【req#1 源健康度】host → 连续失败次数 + 冷却到期时间戳。死源(连续失败≥阈值)排序降末位并优先跳过，快速切下一家；成功即清零自愈。 */
-  private hostHealth: Map<string, { fails: number; cooldownUntil: number }> = new Map();
+  /** 【req#1 源健康度】host → 连续失败次数 + 连续慢速次数 + 冷却到期时间戳。死源(连续失败≥阈值)与慢源(连续吞吐<阈值达次数)排序降末位并优先跳过，快速切下一家；成功即清零自愈。【速度感知 · 2026-12-26】新增 slowFails。 */
+  private hostHealth: Map<string, { fails: number; cooldownUntil: number; slowFails: number }> = new Map();
+  /** 【D1 不确定态进度】近期成功下载吞吐滚动均值 (B/s, EWMA α=0.3)——arrayBuffer 路径按已用时间估算进度的数据源；无样本时 null。 */
+  private recentAvgSpeedBps: number | null = null;
+  /** 【速度感知 · 方案A】本次下载尝试实际传输字节数（streamDownloadTo 置位，downloadResource 折算吞吐用）。串行队列保证无并发写。 */
+  private lastAttemptNewBytes = 0;
   /** 【req#3 非阻塞退避】resourceId → 已尝试轮次 + 下次可重试时间戳。失败重排队记录 nextRetryAt，processQueue 遇未到点任务移到队尾并安排定时器到点续跑，绝不 inline sleep 冻结整条队列。 */
   private retrySchedule: Map<string, { attempts: number; nextRetryAt: number }> = new Map();
   /** 【req#3】全部任务都在退避等待时，安排"最近到期即唤醒"的定时器（避免空转/阻塞）。 */
@@ -604,8 +645,12 @@ class DownloaderService {
         }
 
         try {
+          // 【速度感知 · 方案A】度量单源尝试耗时；streamDownloadTo 内部置位 lastAttemptNewBytes（本次实际传输字节，续传不重复计旧字节）。
+          this.lastAttemptNewBytes = 0;
+          const attemptStartMs = Date.now();
           totalWritten = await this.streamDownloadTo(resource, url, localPath);
-          this.recordHostResult(url, true); // 【req#1】该源成功 → 清零失败/解除冷却（自愈）
+          const attemptElapsedMs = Date.now() - attemptStartMs;
+          this.recordHostResult(url, true, this.lastAttemptNewBytes, attemptElapsedMs); // 成功 → 自愈 + 吞吐样本（速度感知）
           break; // ✅ 当前源成功
         } catch (error: any) {
           this.recordHostResult(url, false); // 【req#1】该源失败 → 累计健康度，达阈值进冷却并降位
@@ -649,15 +694,46 @@ class DownloaderService {
     return m ? m[1].toLowerCase() : url;
   }
 
-  /** 【req#1】记录某源本次成败，维护健康度：成功清零并解除冷却（自愈）；连续失败达阈值进入冷却。 */
-  private recordHostResult(url: string, ok: boolean) {
+  /**
+   * 【req#1】记录某源本次成败，维护健康度：成功清零并解除冷却（自愈）；连续失败达阈值进入冷却。
+   * 【速度感知 · 2026-12-26 · 方案A】成功时可选携带吞吐样本 (transferredBytes, elapsedMs)：
+   *   - 仅当 transferredBytes ≥ MIN_SPEED_SAMPLE_BYTES 且 elapsedMs > 0 才记样本（<32KB 小文件只看成败，避免 TTFB 噪声）；
+   *   - 有效吞吐同步更新 recentAvgSpeedBps（EWMA α=0.3，D1 不确定态进度的估算数据源）；
+   *   - 吞吐 < SLOW_SPEED_THRESHOLD_BPS 记 1 次慢速；连续 SLOW_STRIKES_THRESHOLD 次 → 与失败同等处理：进冷却并降位；
+   *   - 快成功 → 失败计数与慢速计数全清零（自愈语义不变）；失败路径逻辑与阈值完全不动。
+   */
+  private recordHostResult(url: string, ok: boolean, transferredBytes = 0, elapsedMs = 0) {
     const host = this.hostOf(url);
-    const cur = this.hostHealth.get(host) ?? { fails: 0, cooldownUntil: 0 };
+    const cur = this.hostHealth.get(host) ?? { fails: 0, cooldownUntil: 0, slowFails: 0 };
     if (ok) {
-      if (cur.fails !== 0 || cur.cooldownUntil !== 0) {
-        console.log(`[Downloader] ✅ [HEALTH] ${host} 成功 → 解除冷却/清零失败计数`);
+      let slowCooldownTriggered = false;
+      if (transferredBytes >= MIN_SPEED_SAMPLE_BYTES && elapsedMs > 0) {
+        const speedBps = (transferredBytes / elapsedMs) * 1000;
+        this.recentAvgSpeedBps = this.recentAvgSpeedBps === null
+          ? speedBps
+          : this.recentAvgSpeedBps * 0.7 + speedBps * 0.3;
+        if (speedBps < SLOW_SPEED_THRESHOLD_BPS) {
+          cur.slowFails += 1;
+          if (cur.slowFails >= SLOW_STRIKES_THRESHOLD) {
+            cur.cooldownUntil = Date.now() + HOST_COOLDOWN_MS;
+            cur.slowFails = 0; // 触发冷却后清零重计：冷却到期若仍慢，再累计再触发
+            slowCooldownTriggered = true;
+            console.warn(`[Downloader] 🚧 [HEALTH] ${host} 连续 ${SLOW_STRIKES_THRESHOLD} 次吞吐低于 ${SLOW_SPEED_THRESHOLD_BPS / 1024}KB/s（本次 ${Math.round(speedBps / 1024)}KB/s）→ 与失败同等：冷却 ${HOST_COOLDOWN_MS / 60000}min 并降位`);
+          }
+        } else {
+          cur.slowFails = 0; // 快成功 → 慢速计数清零
+        }
       }
-      this.hostHealth.set(host, { fails: 0, cooldownUntil: 0 });
+      if (slowCooldownTriggered) {
+        cur.fails = 0; // 成功即成功：失败计数照清，冷却期已由上方慢速击设定
+      } else {
+        if (cur.fails !== 0 || cur.cooldownUntil !== 0) {
+          console.log(`[Downloader] ✅ [HEALTH] ${host} 成功 → 解除冷却/清零失败计数`);
+        }
+        cur.fails = 0;
+        cur.cooldownUntil = 0;
+      }
+      this.hostHealth.set(host, cur);
       return;
     }
     cur.fails += 1;
@@ -725,6 +801,10 @@ class DownloaderService {
     const controller = new AbortController();
     const expectedSize = this.getExpectedSize(resource.id);
     const partPath = `${localPath}.part`;
+    // 【速度感知 · 方案A】复位"本次尝试实际传输字节"：仅全流程成功（含改名）时在 return 前置位；
+    //   断点续传的提前返回路径（.part 已完整 / HTTP 416）保持 0 → 不产生吞吐样本（避免除零/低估）。
+    this.lastAttemptNewBytes = 0;
+    const attemptStartMs = Date.now(); // 【D1】本次尝试已用时间起点（不确定态进度估算）
 
     // ══【P1-5】断点探测══
     let startOffset = 0;
@@ -750,15 +830,34 @@ class DownloaderService {
     // 【P1-1 进度修复】已知大小 → stat.size/expectedSize 真实进度；未知 → 按 chunk 模拟（上限 95%），UI 不再恒为 0%
     let simProgress = 0;
     let lastNotified = -1;
+    // 【D1 不确定态进度 · 2026-12-26】RN whatwg-fetch 无流式 body：arrayBuffer 主路径的 fetch()
+    //   在整包收完才 resolve，.part 直到最后才一次性落盘 → 下载期间 stat 恒 0，进度条恒 0% 后瞬间跳满。
+    //   现 arrayBuffer 期间改走不确定态估算：已用时间 × 历史均速(EWMA，无样本用 DEFAULT_ESTIMATE_SPEED_BPS) / 期望总量，
+    //   上限 95%；整包落盘后切回 .part stat 真实进度；完成后置 100%。DownloadStatus 结构与 UI 消费方零改动。
+    let arrayBufferMode = false;
 
     const notifyRealProgress = () => {
+      if (arrayBufferMode) {
+        // 【D1】不确定态：时间 × 均速估算（单调递增、上限 95%；lastNotified 门槛保证进度永不回退）
+        let est: number;
+        if (expectedSize > 0) {
+          const avgBps = this.recentAvgSpeedBps ?? DEFAULT_ESTIMATE_SPEED_BPS;
+          est = Math.min(95, Math.floor((((Date.now() - attemptStartMs) / 1000) * avgBps / expectedSize) * 100));
+        } else {
+          est = Math.min(95, Math.floor((Date.now() - attemptStartMs) / 1000)); // 未知大小：每秒 1% 时间模拟
+        }
+        if (est > lastNotified) {
+          lastNotified = est;
+          this.notify({ resourceId: resource.id, filename: resource.filename, progress: est, status: 'downloading' });
+        }
+        return;
+      }
       RNFS.stat(partPath).then(
         (stat: any) => {
           const bytes = Number(stat.size) || 0;
           // 【item4 进度真实性】每 1s 打印 .part 实际落盘字节/期望总量：
           //   · 流式路径应逐秒递增 → 真在收流量；
-          //   · arrayBuffer 回退路径(RN whatwg-fetch 主路径)会长时间停在 0、完成瞬间跳满 →
-          //     证明"有流量但进度事件没上 UI"这一病（RN fetch 不暴露中间字节，只能等整包）。
+          //   · D1 修复前 arrayBuffer 路径会长时间停 0、完成瞬间跳满；现已由上方不确定态估算接管该阶段。
           const totalTag = expectedSize > 0 ? String(expectedSize) : '?';
           const pctTag = expectedSize > 0 ? ` (${Math.min(95, Math.floor((bytes / expectedSize) * 100))}%)` : '';
           console.log(`[DL-PROGRESS] ${resource.filename} bytes=${bytes}/${totalTag}${pctTag}`);
@@ -798,6 +897,9 @@ class DownloaderService {
       const headers: Record<string, string> = {};
       if (startOffset > 0) headers['Range'] = `bytes=${startOffset}-`;
 
+      // 【D1】预置 arrayBuffer 不确定态：RN 主路径 fetch() 整包收完才 resolve，await 期间即唯一的"下载进行中"窗口；
+      //   若响应带流式 body（web/测试环境），到达后即切回 .part stat 真实进度。
+      arrayBufferMode = true;
       const response = await fetch(url, { signal: controller.signal, headers });
       if (connTimer) clearTimeout(connTimer);
       connTimer = null;
@@ -823,6 +925,7 @@ class DownloaderService {
       if ((response as any).body && typeof (response as any).body.getReader === 'function') {
         // ══ 流式路径（Web Streams 可用时）══
         const reader = (response as any).body.getReader();
+        arrayBufferMode = false; // 【D1】流式 body 可用 → .part 逐 chunk 增长，切回 stat 真实进度
         armStallWatchdog(STREAM_STALL_TIMEOUT_MS);
 
         if (startOffset === 0 && !(await RNFS.exists(partPath))) {
@@ -866,6 +969,7 @@ class DownloaderService {
           await RNFS.writeFile(partPath, bytesToBase64(uint8), 'base64'); // 全新下载：覆盖写（与旧行为一致）
         }
         newBytes = uint8.length;
+        arrayBufferMode = false; // 【D1】整包已落盘，.part stat 可反映真实字节（校验/改名阶段）
         console.log(`[Downloader] ✅ [FALLBACK] arrayBuffer 全量写入完成: ${newBytes} bytes (本次)`);
       }
 
@@ -889,6 +993,9 @@ class DownloaderService {
       if (stallTimer) clearTimeout(stallTimer);
     }
 
+    // 【速度感知 · 方案A】仅全流程成功（含改名落盘）才记录本次实际传输字节；
+    //   吞吐样本 = lastAttemptNewBytes ÷ downloadResource 侧度量的尝试耗时。
+    this.lastAttemptNewBytes = newBytes;
     return finalSize;
   }
 

@@ -96,7 +96,7 @@ export const AUDIO_MANIFEST = [
 
   { id: 'healing_zen_bowl', filename: 'fx/zen_bowl.m4a', category: 'healing', title: 'scenes.healing_zen_bowl.title', description: 'scenes.healing_zen_bowl.desc', size: 391549 }, 
   { id: 'healing_clean_space', filename: 'base/liquid_peace.m4a', category: 'healing', title: 'scenes.healing_clean_space.title', description: 'scenes.healing_clean_space.desc', size: 4574599 }, 
-  { id: 'healing_crystal', filename: 'base/crystal_bowl.m4a', category: 'healing', title: 'scenes.healing_crystal.title', description: 'scenes.healing_crystal.desc', size: 5242880 }, 
+  { id: 'healing_crystal', filename: 'base/crystal_bowl.m4a', category: 'healing', title: 'scenes.healing_crystal.title', description: 'scenes.healing_crystal.desc', size: 5233231 }, 
 
   { id: 'brainwave_alpha', filename: 'base/alpha_wave.m4a', category: 'brainwave', title: 'scenes.brainwave_alpha.title', description: 'scenes.brainwave_alpha.desc', size: 3095272 }, 
   { id: 'brainwave_delta', filename: 'base/binaural_beat.mp3', category: 'brainwave', title: 'scenes.brainwave_delta.title', description: 'scenes.brainwave_delta.desc', size: 3840754 }, 
@@ -239,7 +239,7 @@ export const ASSET_LIST = [
   { id: 'life_bookstore', expectedSize: 907157 },       // 实际：907KB
   { id: 'healing_zen_bowl', expectedSize: 391549 },    // 实际：391KB
   { id: 'healing_clean_space', expectedSize: 4574599 }, // 实际：4.57MB
-  { id: 'healing_crystal', expectedSize: 5242880 },    // 保持原值
+  { id: 'healing_crystal', expectedSize: 5233231 },    // 实际：5233231B（2026-12-26 三方复核）
   { id: 'brainwave_alpha', expectedSize: 3095272 },     // 实际：3.09MB
   { id: 'brainwave_delta', expectedSize: 3840754 },     // 实际：3.84MB
   { id: 'interactive_white_noise', expectedSize: 69881 },  // 实际：70KB
@@ -357,9 +357,10 @@ export const getDownloadUrl = (id: string) => {
 
 // ════════════════════════════════════════════════════════════
 // 【P1-1】统一 CDN 源生成 — 全 App 下载 URL 列表的唯一事实源 (Single Source of Truth)
-// 【req#1 · 2026-09 curl 实证后重排】故障转移优先级：
-//   ghproxy.net(可用但慢,主源) → cdn.statically.io(活但极慢,备源) → raw.githubusercontent.com(大陆污染性404,海外直连兜底)
-//   → mirror.ghproxy.com(已死,降为末位；运行时由 DownloaderService 健康度冷却进一步跳过)。
+// 【req#1 · 2026-09 curl 实证后重排；2026-12-26 复测重排】故障转移优先级：
+//   gh-proxy.com(12-26 实测 208KB/s，主源) → ghproxy.net(12-26 实测退化 55KB/s，备源) → ghfast.top(12-26 实测连接死，保留靠健康度冷却兜底)
+//   → jsdelivr(159KB/s) → statically.io(极慢) → raw.githubusercontent.com(大陆污染性 404，海外直连兜底)；mirror.ghproxy.com(已死)此前已摘除。
+//   注：静态序只是起点，运行时由 DownloaderService.recordHostResult 按健康度+吞吐量再排序（慢源同样降位冷却）。
 // 各下载路径必须通过 getAssetUrls() 获取 URL 列表，消除历史上多处各自硬编码 base、互不一致的漂移问题。
 // ════════════════════════════════════════════════════════════
 
@@ -376,15 +377,17 @@ export const getAssetUrls = (assetKey: string): string[] => {
     if (!assetKey) return [];
     const manifestItem = AUDIO_MANIFEST.find(item => item.id === assetKey);
     const repoPath = encodeAssetPath(manifestItem ? manifestItem.filename : assetKey);
-    // 【实测排序 · 2026-09-24】只保留 curl 实证的活源，按真实时延升序；死源 mirror.ghproxy 已摘除。
-    //   故障转移的意义在于"下一家真的能下"——旧列表里第 3/4 家在大陆必挂，
-    //   等于每个文件白烧两轮超时，直接把整条串行队列拖成满屏失败/永久转圈。
+    // 【实测排序 · 2026-12-26 复测重排】只保留 curl 实证的活源，按真实吞吐降序；死源 mirror.ghproxy 已摘除。
+    //   9-24 实测 ghproxy.net 曾是最快主源(ttfb 1.7s)；12-26 复测(456KB 样本)已退化：ghproxy.net 55KB/s(ttfb 7.56s)，
+    //   gh-proxy.com 208KB/s、jsdelivr 159KB/s 均快 3~4 倍，ghfast.top 连接死(http=000)但保留兜底。
+    //   故障转移的意义在于"下一家真的能下"——静态序会随代理生态退化而过期，故运行时另有速度感知降位
+    //   （DownloaderService.recordHostResult：连续 2 次吞吐 <80KB/s 与失败同等冷却降位）。
     return [
-        `${GHPROXY_NET_URL}${REPO_MAIN_PREFIX}${repoPath}`,   // 主源：实测最快 (ttfb 1.7s)
-        `${GH_PROXY_COM_URL}${REPO_MAIN_PREFIX}${repoPath}`,  // 备源 2：实测活 (7.7s/594KB)
-        `${GHFAST_TOP_URL}${REPO_MAIN_PREFIX}${repoPath}`,    // 备源 3：实测活 (9.3s/594KB)
-        `${JSDELIVR_URL}${repoPath}`,                          // 备源 4：全球 CDN（注意 @main 语法）
-        `${STATICALLY_URL}${repoPath}`,                        // 备源 5：活但极慢 (ttfb 11.7s) → 靠后
+        `${GH_PROXY_COM_URL}${REPO_MAIN_PREFIX}${repoPath}`,  // 主源：12-26 实测最快 (ttfb 1.4s / 208KB/s)
+        `${GHPROXY_NET_URL}${REPO_MAIN_PREFIX}${repoPath}`,   // 备源1：9-24 主源，12-26 复测退化 (ttfb 7.56s / 55KB/s)
+        `${GHFAST_TOP_URL}${REPO_MAIN_PREFIX}${repoPath}`,    // 备源2：12-26 复测连接死 (http=000)，保留由健康度冷却兜底
+        `${JSDELIVR_URL}${repoPath}`,                          // 备源3：全球 CDN (12-26 实测 159KB/s；注意 @main 语法)
+        `${STATICALLY_URL}${repoPath}`,                        // 备源4：活但极慢 (12-26 实测 ttfb 12s / 30s+ 超时) → 靠后
         `${GITHUB_URL}${repoPath}`,                            // 大陆污染性 404；海外直连末级兜底
     ];
 };
