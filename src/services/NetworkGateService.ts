@@ -168,7 +168,13 @@ class NetworkGateService {
   allowCellular() {
     console.log('[NetworkGate] ✅ 用户允许移动数据下载（仅本会话）');
     this.cellularAllowed = true;
-    if (this.hasPending) this.resumeAll('allowed');
+    if (this.hasPending) {
+      this.resumeAll('allowed');
+    } else {
+      // 【D4 加固】无挂起任务时也补发 RESOLVED 关闭弹窗（否则组件侧若缺本地关闭会卡死）；
+      // 有挂起时 resumeAll 内部已发 RESOLVED，此处不双发
+      DeviceEventEmitter.emit(WIFI_PROMPT_RESOLVED, { reason: 'allowed' });
+    }
   }
 
   /** 用户点"等待 WiFi"：本会话不再弹窗，任务等 WiFi 到达 */

@@ -37,9 +37,11 @@ export default function WifiDownloadPrompt() {
     setVisible(false);
   };
 
-  // 【继续用流量】本会话放行；allowCellular() 内部会 emit WIFI_PROMPT_RESOLVED → visible=false
+  // 【继续用流量】本会话放行；同时本地直接关闭弹窗（与 handleWaitWifi 对称），
+  // 不依赖服务端 RESOLVED 事件一定送达（防御事件缺失时弹窗卡死）
   const handleUseCellular = () => {
     NetworkGateService.allowCellular();
+    setVisible(false);
   };
 
   return (
