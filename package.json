@@ -1,6 +1,6 @@
 {
   "name": "SoundTherapy081",
-  "version": "1.4.4",
+  "version": "1.4.7",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
