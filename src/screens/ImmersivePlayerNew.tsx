@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   Modal,
   BackHandler,
-  Easing,
   DeviceEventEmitter,
 } from 'react-native';
 import Slider from '@react-native-community/slider';
@@ -22,6 +21,8 @@ import { useAudio } from '../context/AudioContext';
 import InteractiveButtons from '../components/InteractiveButtons';
 import { SoundscapeBottomSheet } from '../components/SoundscapeBottomSheet';
 import QuickPresets from '../components/QuickPresets';
+import PagerView, { PagerViewOnPageSelectedEvent, PageScrollStateChangedNativeEvent } from 'react-native-pager-view';
+import PlayerPagerScenePage from '../components/PlayerPagerScenePage';
 import { useRoute, RouteProp, useNavigation, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/MainNavigator';
@@ -100,7 +101,6 @@ const ImmersivePlayerNew: React.FC = () => {
   const [isExitModalVisible, setIsExitModalVisible] = useState(false);
   const [isRoaming, setIsRoaming] = useState(false);
   const [isLooping, setIsLooping] = useState(true); // 【🔁 根因修复】环境音默认循环，避免播完即停
-  const [bgLoadTimeout, setBgLoadTimeout] = useState(false);
   
   // 【⚡️ 乐观更新】本地播放状态，优先于 Context 状态，实现瞬时 UI 响应
   const [optimisticIsPlaying, setOptimisticIsPlaying] = useState<boolean | null>(null); // null=未覆盖，使用 Context
@@ -157,18 +157,10 @@ const ImmersivePlayerNew: React.FC = () => {
   
   // 【静默模式兜底】资源加载状态
   const [resourceLoading, setResourceLoading] = useState<{ loading: boolean; message: string }>({ loading: false, message: '' });
-  const bgFadeAnim = useRef(new Animated.Value(0)).current;
   const contentFadeAnim = useRef(new Animated.Value(0)).current;
-  const bgScaleAnim = useRef(new Animated.Value(1.0)).current;
-  const sceneCrossFadeAnim = useRef(new Animated.Value(1)).current;
   
-  // 【双层背景交叉淡入淡出】
-  const prevBgOpacityAnim = useRef(new Animated.Value(1)).current;  // 旧图: 1 → 0
-  const nextBgOpacityAnim = useRef(new Animated.Value(0)).current;  // 新图: 0 → 1
-  const [prevSceneId, setPrevSceneId] = useState<string | null>(null);  // 保存上一个场景ID
   
   const pendingSceneIdRef = useRef<string | null>(null);
-  const bgTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const optimisticUpdateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null); // 【乐观更新】timeout 引用
 
   const {
@@ -216,62 +208,6 @@ const ImmersivePlayerNew: React.FC = () => {
     return findScene(effectiveSceneId);
   }, [effectiveSceneId]);
   
-  // 【双层背景】获取前一个场景
-  const prevScene = useMemo(() => {
-    if (!prevSceneId) return null;
-    return SCENES.find(s => s.id === prevSceneId) || null;
-  }, [prevSceneId]);
-  
-  const titleScene = targetScene;
-
-  // 【音画同步 v2.0-响应】Sine-Crossfade 双层背景交叉淡入淡出
-  useEffect(() => {
-    if (!effectiveSceneId || !prevSceneId) {
-      nextBgOpacityAnim.setValue(1);
-      prevBgOpacityAnim.setValue(0);
-      return;
-    }
-    
-    console.log(`[ImmersivePlayer] 🎬🎵 [Sine-Crossfade v2.0-响应] 音画同步: ${prevSceneId} → ${effectiveSceneId}`);
-    
-    prevBgOpacityAnim.setValue(1);
-    nextBgOpacityAnim.setValue(0);
-    
-    // 【v3.0 音画同步】音频 switchSoundscape 默认已改为淡出 300ms / 淡入 500ms
-    //（见 AudioService.ts SwitchSoundscapeOptions），背景过渡相应从 2000ms 缩短到 500ms，
-    // 避免音频已切换完成而背景仍残留 1.5 秒。
-    const CROSSFADE_DURATION = 500;
-    
-    Animated.parallel([
-      Animated.timing(prevBgOpacityAnim, {
-        toValue: 0,
-        duration: CROSSFADE_DURATION,
-        useNativeDriver: true,
-        easing: Easing.inOut(Easing.sin),
-      }),
-      Animated.timing(nextBgOpacityAnim, {
-        toValue: 1,
-        duration: CROSSFADE_DURATION,
-        useNativeDriver: true,
-        easing: Easing.inOut(Easing.sin),
-      }),
-    ]).start(() => {
-      setPrevSceneId(effectiveSceneId);
-      console.log(`[ImmersivePlayer] ✅ [Sine-Crossfade v2.0-响应] 完成 (${CROSSFADE_DURATION}ms)`);
-    });
-    
-    sceneCrossFadeAnim.setValue(1);
-  }, [effectiveSceneId]);
-
-  // 初始化时设置 prevSceneId
-  useEffect(() => {
-    if (effectiveSceneId && !prevSceneId) {
-      setPrevSceneId(effectiveSceneId);
-      nextBgOpacityAnim.setValue(1);
-      prevBgOpacityAnim.setValue(0);
-    }
-  }, [effectiveSceneId, prevSceneId]);
-
   // 条件分支返回逻辑
   const handleBackPress = () => {
     triggerHaptic();
@@ -298,54 +234,6 @@ const ImmersivePlayerNew: React.FC = () => {
       return () => sub.remove();
     }, [handleBackPress])
   );
-
-  // DO NOT TOUCH: Stable logic for scene switching - 背景颜色计算
-  const placeholderColor = useMemo(() => {
-    if (!targetScene) return '#121212';
-    if (targetScene.id.includes('ocean') || targetScene.id.includes('deep_sea')) return '#001a33';
-    if (targetScene.id.includes('forest')) return '#1a2e1a';
-    return '#121212';
-  }, [targetScene?.id]);
-
-  // 背景图呼吸感缩放动画 - 使用可配置参数
-  useEffect(() => {
-    const config = getBreathingConfig(targetScene?.id || '');
-    console.log('[BreathingAnim] Starting for scene:', targetScene?.id, 
-      '| Duration:', config.duration, 'ms | MaxScale:', config.maxScale);
-    
-    // 重置动画状态
-    bgScaleAnim.setValue(1.0);
-    
-    const breathingLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(bgScaleAnim, {
-          toValue: config.maxScale,
-          duration: config.duration,
-          useNativeDriver: true,
-        }),
-        Animated.timing(bgScaleAnim, {
-          toValue: 1.0,
-          duration: config.duration,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    
-    // 添加监听器确认数值变化
-    const listenerId = bgScaleAnim.addListener(({ value }) => {
-      console.log(`[BreathingAnim] Scale=${value.toFixed(4)}`);
-    });
-    
-    breathingLoop.start(() => {
-      console.log('[BreathingAnim] Animation completed');
-    });
-    
-    return () => {
-      console.log('[BreathingAnim] Stopping for scene:', targetScene?.id);
-      breathingLoop.stop();
-      bgScaleAnim.removeListener(listenerId);
-    };
-  }, [targetScene?.id]);
 
   // DO NOT TOUCH: Stable logic for scene switching - 路由参数变化时重新初始化播放器
   useEffect(() => {
@@ -464,11 +352,6 @@ const ImmersivePlayerNew: React.FC = () => {
       unsubscribeResourceLoading?.();
     };
   }, []);
-
-  // 【已禁用】背景图加载超时机制
-  useEffect(() => {
-    setBgLoadTimeout(false);
-  }, [targetScene?.id]);
 
   // DO NOT TOUCH: Stable logic for scene switching - 页面初始化
   useEffect(() => {
@@ -696,6 +579,90 @@ const ImmersivePlayerNew: React.FC = () => {
     }
   };
 
+  // ════════════════════════════════════════════════════════
+  // 【抖音式上下滑动切场景 v1.0】PagerView 编排
+  // 列表 = 当前分类的 base 场景（分类跟随音频所在场景）；初始页 = 路由传入的 sceneId。
+  // - 滑动停稳（onPageScrollStateChanged='idle'）且目标已下载且 ≠ 音频场景 → handleSelectSoundscape 切音频
+  // - 音频场景变化（漫游 / 抽屉 / 页面播放按钮）→ 页面无动画跟随跳转（不反向触发切换）
+  // - 抽屉 / 退出弹窗打开 → scrollEnabled=false 禁滑
+  // - offscreenPageLimit=1 → 只渲染当前页和上下各一页
+  // ════════════════════════════════════════════════════════
+  const pagerRef = useRef<PagerView>(null);
+  const pageIndexRef = useRef<number>(0); // 自行跟踪当前页码（PagerView ref 无 currentPage getter）
+
+  const pagerCategory = useMemo(() => {
+    const anchor = findScene(currentBaseSceneId || routeSceneId || '');
+    return anchor?.category ?? null;
+  }, [currentBaseSceneId, routeSceneId]);
+
+  const pagerScenes = useMemo(
+    () => (pagerCategory ? SCENES.filter(s => s.isBaseScene && s.category === pagerCategory) : []),
+    [pagerCategory],
+  );
+
+  const initialPageIndex = useMemo(() => {
+    const anchorId = routeSceneId || currentBaseSceneId;
+    const idx = pagerScenes.findIndex(s => s.id === anchorId);
+    return idx >= 0 ? idx : 0;
+  }, [pagerScenes, routeSceneId, currentBaseSceneId]);
+
+  // 页码跟随音频场景：漫游切场景 / 抽屉选场景 / 页面播放按钮 → 页面同步跳转（不反向触发切换）
+  useEffect(() => {
+    if (!currentBaseSceneId || pagerScenes.length === 0) return;
+    const idx = pagerScenes.findIndex(s => s.id === currentBaseSceneId);
+    if (idx < 0 || idx === pageIndexRef.current) return;
+    console.log(`[ImmersivePlayer] 📄 [页码跟随] 音频场景变化 → 跳转页码 ${pageIndexRef.current} → ${idx}`);
+    pageIndexRef.current = idx;
+    pagerRef.current?.setPageWithoutAnimation(idx);
+  }, [currentBaseSceneId, pagerScenes]);
+
+  const handlePageSelected = useCallback((e: PagerViewOnPageSelectedEvent) => {
+    pageIndexRef.current = e.nativeEvent.position;
+  }, []);
+
+  // 页面停稳（idle）后才考虑切音频；未下载场景不切音频、不自动下载（页面显示下载按钮）
+  const handlePageSettled = useCallback(async () => {
+    const idx = pageIndexRef.current;
+    const scene = pagerScenes[idx];
+    if (!scene) return;
+    if (scene.id === currentBaseSceneId) return; // 音频已在此场景（含程序化跳转：漫游/抽屉）
+    const { isDownloaded } = await import('../services/DownloaderService');
+    const ok = await isDownloaded(scene.id).catch(() => false);
+    if (!ok) {
+      console.log(`[ImmersivePlayer] ⬇️ [滑动停稳] ${scene.id} 未下载 → 不切音频、不自动下载`);
+      return;
+    }
+    // await 期间用户可能又滑走：页码已变则放弃本次切换（在途竞态由 switchSoundscape pending 合并兜底）
+    if (pageIndexRef.current !== idx) return;
+    console.log(`[ImmersivePlayer] 👆 [滑动停稳] 切音频 → ${scene.id}`);
+    handleSelectSoundscape(scene);
+  }, [pagerScenes, currentBaseSceneId, handleSelectSoundscape]);
+
+  const handleScrollStateChanged = useCallback((e: PageScrollStateChangedNativeEvent) => {
+    if (e.nativeEvent.pageScrollState === 'idle') {
+      handlePageSettled();
+    }
+  }, [handlePageSettled]);
+
+  // 页面播放按钮：音频已在此场景 → 播放/暂停；否则 → 切换到此场景（switchSoundscape 自动起播）
+  const handlePagePlayPress = useCallback((scene: Scene) => {
+    if (scene.id === currentBaseSceneId) {
+      togglePlayback();
+    } else {
+      handleSelectSoundscape(scene);
+    }
+  }, [currentBaseSceneId, handleSelectSoundscape]);
+
+  // 未下载场景的下载按钮：入队下载（复用 InteractiveButtons 同款机制），不自动播放
+  const handleDownloadPress = useCallback((scene: Scene) => {
+    triggerHaptic();
+    console.log(`[ImmersivePlayer] ⬇️ [页面下载按钮] 触发下载: ${scene.id}`);
+    import('../services/DownloaderService').then(({ DownloaderServiceInstance }) => {
+      DownloaderServiceInstance.addTaskToQueue(scene.id);
+      DownloaderServiceInstance.startDownload();
+    }).catch(e => console.error('[ImmersivePlayer] ❌ 下载触发失败:', e));
+  }, []);
+
   const displayScenes = useMemo(() => SCENES.filter(s => s.isBaseScene), []);
   const globalAmbientScenes = useMemo(() => 
     SMALL_SCENE_IDS.map(id => SCENES.find(s => s.id === id)).filter(Boolean) as Scene[]
@@ -703,187 +670,47 @@ const ImmersivePlayerNew: React.FC = () => {
 
   console.log('[ImmersivePlayer] Rendered, activeSmallSceneIds:', activeSmallSceneIds);
 
-  const renderScenePage = (scene: Scene, index: number) => {
-    if (!scene) return <View key={`empty-${index}`} style={styles.page} />;
-
-    // 【⚡️ 重新获取背景图】确保东方/西方场景使用最新分类配置
-    const currentBgSource = (scene.id.startsWith('oriental_') || scene.id.startsWith('western_church_'))
-      ? (getSceneBackground(scene.id, scene.category) || scene.backgroundSource)
-      : scene.backgroundSource;
-
-    // 【新增】旧背景图处理（东方/西方场景需要动态获取）
-    const prevBgSource = prevScene && (prevScene.id.startsWith('oriental_') || prevScene.id.startsWith('western_church_'))
-      ? (getSceneBackground(prevScene.id, prevScene.category) || prevScene.backgroundSource)
-      : prevScene?.backgroundSource;
-
-    return (
-      <View key={scene.id} style={[styles.page, { backgroundColor: '#000' }]}>
-        {/* 【双层背景】旧背景图 - 淡出 (1 → 0) */}
-        {prevScene && prevScene.id !== scene.id && (
-          <Animated.View 
-            style={[
-              styles.backgroundImage, 
-              { opacity: prevBgOpacityAnim, zIndex: 0 }
-            ]}
-            pointerEvents="none"
-          >
-             {prevBgSource ? (
-               <Animated.Image
-                 key={prevBgSource.uri || 'placeholder-prev'}
-                 source={prevBgSource}
-                style={[
-                  StyleSheet.absoluteFillObject,
-                  { width: '100%', height: '100%', transform: [{ scale: bgScaleAnim }] }
-                ]}
-                fadeDuration={0}
-                resizeMode="cover"
-              />
-            ) : (
-              <View style={[StyleSheet.absoluteFillObject, { backgroundColor: placeholderColor }]} />
-            )}
-          </Animated.View>
-        )}
-        
-        {/* 【双层背景】新背景图 - 淡入 (0 → 1) */}
-        <Animated.View 
-          style={[
-            styles.backgroundImage, 
-            { opacity: nextBgOpacityAnim, zIndex: 1 }
-          ]}
-        >
-          {currentBgSource && !bgLoadTimeout ? (
-            <Animated.Image
-              key={currentBgSource.uri || 'placeholder'}
-              source={currentBgSource}
-              style={[
-                StyleSheet.absoluteFillObject,
-                { width: '100%', height: '100%', transform: [{ scale: bgScaleAnim }] }
-              ]}
-              fadeDuration={0}
-              resizeMode="cover"
-              onLoad={() => {
-                if (bgTimeoutRef.current) {
-                  clearTimeout(bgTimeoutRef.current);
-                  bgTimeoutRef.current = null;
-                }
-              }}
-            />
-          ) : (
-            <View style={[StyleSheet.absoluteFillObject, { backgroundColor: placeholderColor }]} />
-          )}
-        </Animated.View>
-
-        <View style={styles.backgroundOverlay} />
-
-        <View style={[styles.mainContainer, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 20 }]}>
-          {/* Header */}
-          <View style={styles.header}>
-            <TouchableOpacity onPress={handleBackPress} style={styles.backButton}>
-              <Icon name="chevron-down" size={32} color="#FFF" />
-            </TouchableOpacity>
-          </View>
-
-          <Animated.Text 
-            key={effectiveSceneId || 'loading'} 
-            style={[styles.sceneTitle, { opacity: sceneCrossFadeAnim }]} 
-            numberOfLines={1} 
-            adjustsFontSizeToFit
-          >
-            {targetScene ? t(`scenes.${targetScene.id}.title`, { defaultValue: targetScene.title }) : ''}
-          </Animated.Text>
-
-          {/* 交互按钮 */}
-          <InteractiveButtons
-            globalAmbientScenes={globalAmbientScenes}
-            activeSmallSceneIds={activeSmallSceneIds}
-          />
-
-          {/* 底部控制：场景切换按钮提升 zIndex */}
-          <View style={styles.bottomSection}>
-            {/* 功能按钮行：Shuffle + 循环 + 场景选择 */}
-            <View style={styles.actionRow}>
-              {/* Shuffle 按钮 */}
-              <View style={styles.modeButtonWrapper}>
-                <TouchableOpacity
-                  style={[styles.modeButton, isRoaming && styles.modeButtonActive]}
-                  onPress={toggleRoaming}
-                  activeOpacity={0.8}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <Icon 
-                    name={isRoaming ? "shuffle" : "shuffle-outline"} 
-                    size={22} 
-                    color={isRoaming ? "#6C5DD3" : "rgba(255,255,255,0.5)"} 
-                  />
-                </TouchableOpacity>
-                {isRoaming && (
-                  <View style={styles.statusBadge}>
-                    <Text style={styles.statusBadgeText}>●</Text>
-                  </View>
-                )}
-              </View>
-
-              {/* Loop 按钮 */}
-              <View style={styles.loopButtonWrapper}>
-                <TouchableOpacity
-                  style={[styles.loopButton, isLooping && !isRoaming && styles.loopButtonActive]}
-                  onPress={toggleLoop}
-                  activeOpacity={0.8}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  disabled={isRoaming}
-                >
-                  <Icon 
-                    name={isLooping && !isRoaming ? "repeat" : "repeat-outline"} 
-                    size={22} 
-                    color={isLooping && !isRoaming ? "#6C5DD3" : isRoaming ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.5)"} 
-                  />
-                </TouchableOpacity>
-                {!isRoaming && isLooping && (
-                  <View style={styles.statusBadge}>
-                    <Text style={styles.statusBadgeText}>●</Text>
-                  </View>
-                )}
-              </View>
-
-              <TouchableOpacity
-                style={styles.scenePickerButton}
-                onPress={openSoundscapeSheet}
-                activeOpacity={0.8}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <Icon name="grid-outline" size={20} color="#FFF" />
-              </TouchableOpacity>
-            </View>
-
-            {/* 8-BAND EQ 快速预设（一键应用） */}
-            <QuickPresets />
-
-            <TouchableOpacity 
-              style={[styles.playButton, isLoading && styles.playButtonDisabled]} 
-              onPress={togglePlayback}
-              activeOpacity={0.8}
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <ActivityIndicator size="small" color="#ffffff" />
-              ) : (
-                <Icon 
-                  name={isPlaying ? "pause" : "play"} 
-                  size={40} 
-                  color="#FFF" 
-                  style={{ marginLeft: 5 }}
-                />
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </View>
-    );
-  };
-
   return (
     <Animated.View style={[styles.container, { opacity: contentFadeAnim }]}>
-      {renderScenePage(targetScene, 0)}
+      {pagerScenes.length > 0 ? (
+        <PagerView
+          key={pagerCategory ?? 'init'}
+          ref={pagerRef}
+          style={styles.pager}
+          orientation="vertical"
+          initialPage={initialPageIndex}
+          offscreenPageLimit={1}
+          scrollEnabled={!isSoundscapeVisible && !isExitModalVisible}
+          onPageSelected={handlePageSelected}
+          onPageScrollStateChanged={handleScrollStateChanged}
+        >
+          {pagerScenes.map((scene) => (
+            <View key={scene.id} style={styles.page}>
+              <PlayerPagerScenePage
+                scene={scene}
+                isAudioScene={scene.id === currentBaseSceneId}
+                isPlaying={isPlaying}
+                isLoading={isLoading}
+                isRoaming={isRoaming}
+                isLooping={isLooping}
+                activeSmallSceneIds={activeSmallSceneIds}
+                globalAmbientScenes={globalAmbientScenes}
+                insetsTop={insets.top}
+                insetsBottom={insets.bottom}
+                breathingConfig={getBreathingConfig(scene.id)}
+                onPlayPress={handlePagePlayPress}
+                onRoamingToggle={toggleRoaming}
+                onLoopToggle={toggleLoop}
+                onPickerPress={openSoundscapeSheet}
+                onBackPress={handleBackPress}
+                onDownloadPress={handleDownloadPress}
+              />
+            </View>
+          ))}
+        </PagerView>
+      ) : (
+        <View style={styles.page} />
+      )}
 
       {/* 二次确认退出弹窗 */}
       <Modal transparent visible={isExitModalVisible} animationType="fade" onRequestClose={cancelExit}>
@@ -946,6 +773,7 @@ const ImmersivePlayerNew: React.FC = () => {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   page: { width, minHeight: height, overflow: 'hidden' },
+  pager: { flex: 1 },
   backgroundImage: {
     ...StyleSheet.absoluteFillObject,
     width,
