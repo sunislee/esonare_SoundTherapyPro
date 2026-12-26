@@ -237,7 +237,10 @@ const ImmersivePlayerNew: React.FC = () => {
     prevBgOpacityAnim.setValue(1);
     nextBgOpacityAnim.setValue(0);
     
-    const CROSSFADE_DURATION = 2000; // 与音频 Fade Out 完全同步！
+    // 【v3.0 音画同步】音频 switchSoundscape 默认已改为淡出 300ms / 淡入 500ms
+    //（见 AudioService.ts SwitchSoundscapeOptions），背景过渡相应从 2000ms 缩短到 500ms，
+    // 避免音频已切换完成而背景仍残留 1.5 秒。
+    const CROSSFADE_DURATION = 500;
     
     Animated.parallel([
       Animated.timing(prevBgOpacityAnim, {

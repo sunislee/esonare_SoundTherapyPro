@@ -3,7 +3,7 @@
 > 本文件是面向人类开发者与 **AI 协作 agent（如 unsloth）** 的统一总览入口。
 > 目标：让任何新加入的协作者一次读完后，能准确掌握「用了什么栈、代码怎么分层、当前进展到哪、有哪些坑与约束」。
 >
-> - 最后更新：2026-12-26（下载链路 A+D1+D3 改动 + vc150 真机取证五项记录，见 §6.3）
+> - 最后更新：2026-12-26（下载链路 A+D1+D3 改动 + vc150 真机取证五项记录，见 §6.3；音频场景快速切换 v3.0 + Jest pnpm 兼容修复，见 §3.1）
 > - App 版本：**1.4.7 / versionCode 150**（工作区未提交；Play 商店线上现为 1.4.6/149，仓库版本号曾落后线上，12-26 起 bump 至 150 以允许真机覆盖安装）
 > - 包名：`com.anonymous.soundtherapyapp` ｜ displayName：心声冥想
 > - 数据来源：`package.json`、`app.json`、`CHANGELOG.md`、`src/` 实测目录结构。修改代码后请同步本文件对应小节。
@@ -70,6 +70,8 @@ src/
 
 ### 3.1 音频引擎（最重、最易出问题的一层）
 - `AudioService.ts`（约 4000 行，巨型文件）：播放/睡眠定时/场景切换等总控。⚠️ 跨文件分析建议交给强模型，勿用弱本地模型硬跑（见 .clinerules）。
+- **场景快速切换 v3.0（2026-12-26，未提交）**：`switchSoundscape` 竞态处理由「isFading 期间丢弃请求」改为「合并 + 补切」——切换进行中（`isFading || isSwitchingScene`）的新请求只写入 `pendingSwitch`（last-write-wins），当前切换的 finally 释放全部锁后，若 pending 目标 ≠ 正在播放场景则自动补切一次（finally 内 await，调用方 Promise 在最终场景落定后才 settle；补切失败只记日志、不覆盖原始错误）。异常路径同样释放全部锁且 pending 仍会补切。默认时长改为淡出 300ms / 淡入 500ms / 无交叉等待（原 2000/1500/500），新增 `SwitchSoundscapeOptions` 参数可按调用覆盖；`seamlessSwitch`（漫游）保持独立 1500/1500 路径不受影响。**手动优先调度（第二轮加固）**：新增 `origin: 'roam' | 'manual'` 请求来源与 `activeSwitchOrigin` 在途标记——手动切换在途或已排队时，漫游来源请求（executeRoamSwitch / Ended / QueueEnded 均标记 `origin='roam'`）被守卫丢弃；`consumePendingSwitch()` 统一收口 pending 消费，`seamlessSwitch` finally 与 `executeRoamSwitch`（释放锁后 `await setRepeatMode` 空档的双信号让位：pending 非空或 currentBaseScene 已变化）均接入，持锁路径期间到达的手动切换不再丢失。单测：`src/services/__tests__/AudioService.switchSoundscape.test.ts`（12 用例：连发 5 请求只播第 5 个 / 同目标幂等 / 异常释放锁 + 补切 / 默认时长 / options 覆盖 / T-A seamlessSwitch 持锁手动不丢 / T-B 漫游让位排队手动 / T-C setRepeatMode 空档手动不被覆盖 / T-D 守卫丢弃规则 / T-E·T-F 手动切换在途时的 Ended/QueueEnded（漫游开启）在处理器顶部直接返回、不释放锁不改状态 / T-G 手动 pending 排队时 Ended 同样直接返回）。`ImmersivePlayerNew` 背景图交叉淡入已从 2000ms 同步缩短为 500ms（与 300/500ms 音频切换对齐）。
+- **Jest pnpm 兼容修复（2026-12-26）**：RN preset 的 `transformIgnorePatterns` 不识别 `.pnpm` 目录结构，pnpm 安装下所有测试套件加载期即抛 `Cannot use import statement outside a module`（含既有 watchdog 套件）；`jest.config.js` 增加 `.pnpm` 放行段修复，内层白名单过滤行为不变。
 - 多轨混音：`MultiTrackAudioService.ts` / `MultiTrackMixer.ts` / `8TrackAudioService.ts` / `NoiseAudioService.ts`。
 - 音效层：`SFXPlayer.ts`（one-shot 独立池；P0-2 修复在 `keep/P0-2-sfxplayer` 分支，待真机验证）。
 - EQ / 频谱：`EQManager.ts`、`EQGenerator.ts`、`AudioAnalyzer.ts`、`LFOService.ts`，原生桥 `modules/NativeEQ.ts`。

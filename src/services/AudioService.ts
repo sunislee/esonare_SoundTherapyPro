@@ -123,6 +123,31 @@ const getAppTitle = (): string => {
   }
 };
 
+/**
+ * 【快速切换 v3.0】switchSoundscape 时长参数。
+ *
+ * 默认值面向"快速连续切换"场景：300ms 淡出 / 500ms 淡入 / 无交叉等待。
+ * 需要旧版慢速交叉行为的调用方可显式传入：
+ *   { fadeOutMs: 2000, fadeInMs: 1500, crossfadeDelayMs: 500 }
+ *
+ * 注意：seamlessSwitch（漫游无缝切换）有独立的 1500/1500 路径，不经过本参数。
+ */
+export interface SwitchSoundscapeOptions {
+  /** 旧音频淡出时长（ms），默认 300 */
+  fadeOutMs?: number;
+  /** 新音频淡入时长（ms），默认 500 */
+  fadeInMs?: number;
+  /** 淡出完成后、切换音频前的交叉等待（ms），默认 0（不等待） */
+  crossfadeDelayMs?: number;
+  /**
+   * 请求来源（手动优先调度）：
+   * - 'manual'（默认）：用户发起的切换，永不让位于漫游请求
+   * - 'roam'：漫游自动切换（executeRoamSwitch / Ended / QueueEnded）。
+   *   手动切换在途或已排队时，漫游请求被守卫丢弃，保证手动优先
+   */
+  origin?: 'roam' | 'manual';
+}
+
 class AudioService {
   private static instance: AudioService;
   private activeSmallScenes: Set<string> = new Set();
@@ -205,6 +230,14 @@ class AudioService {
   // 【Cross-fade 淡入淡出锁】
   private isFading = false; // 防止快速连续切换导致音量逻辑冲突
   private fadeStartTime = 0; // 【方案 A】淡入淡出开始时间戳（用于竞态保护）
+
+  // 【快速切换合并 v3.0】切换进行中收到的请求不再丢弃，只记录最后一次目标场景
+  // （last-write-wins）；当前切换的 finally 里锁释放后自动补切一次。
+  private pendingSwitch: { scene: Scene; options?: SwitchSoundscapeOptions } | null = null;
+
+  // 【手动优先调度】当前在途 switchSoundscape 正常通道切换的来源（'roam'/'manual'）。
+  // 供守卫判定：手动切换在途时，漫游来源请求直接丢弃（手动优先，漫游本轮让位）。
+  private activeSwitchOrigin: 'roam' | 'manual' | null = null;
   
   // 【防双响锁】
   private isAmbientPlaying = false;
@@ -341,6 +374,16 @@ class AudioService {
     TrackPlayer.addEventListener(Event.PlaybackState, async (event) => {
       const state = (event as PlaybackState).state;
       console.log('[AudioService] 状态变更:', state);
+
+      // 【手动优先】手动切换在途（activeSwitchOrigin='manual'）或已有手动请求排队时，
+      // 本事件直接返回：不强制释放锁、不改播放状态、不发起漫游自动切换。
+      // 理由：手动切换期间的 Ended/Stopped 是被替换旧音轨的陈旧事件，漫游切换若强行介入
+      // 会强制释放 isFading（破坏在途淡出的取消语义）并扰动 isActuallyPlaying/UI 状态。
+      if (this.activeSwitchOrigin === 'manual' ||
+          (this.pendingSwitch && this.pendingSwitch.options?.origin !== 'roam')) {
+        console.log('[AudioService] 🌿 [PlaybackState] 手动切换在途/已排队 → 跳过结束态漫游自动切换（不释放锁、不改状态）');
+        return;
+      }
       
       // 【🔥🔥🔥 精准修复】只对"最终停止状态"设为 false！中间状态不覆盖！
       if (state === State.Playing) {
@@ -401,7 +444,8 @@ class AudioService {
             if (nextScene) {
               console.log(`[AudioService] 🚀 [Ended] 准备切换: ${this.currentBaseScene.id} → ${nextScene.id}`);
               this.isFading = false; // 强制释放锁！
-              await this.switchSoundscape(nextScene);
+              // 【手动优先】漫游自动切换标记 origin='roam'：用户手动切换在途/排队时被守卫丢弃
+              await this.switchSoundscape(nextScene, { origin: 'roam' });
               console.log('[AudioService] ✅ [Ended] 切换完成！');
               return; // 漫游切换完成，直接返回
             } else {
@@ -444,6 +488,15 @@ class AudioService {
       console.log('[AudioService] 🎵🎵🎵 播放队列结束事件触发！');
       console.log(`[AudioService] 🎵 当前场景: ${this.currentBaseScene?.id || 'null'}`);
       console.log('═══════════════════════════════════════');
+
+      // 【手动优先】手动切换在途（activeSwitchOrigin='manual'）或已有手动请求排队时，
+      // 本事件直接返回：不强制释放锁、不改 isActuallyPlaying、不发起漫游自动切换。
+      // 与 PlaybackState 处理器的 Ended 分支同一规则（见彼处注释）。
+      if (this.activeSwitchOrigin === 'manual' ||
+          (this.pendingSwitch && this.pendingSwitch.options?.origin !== 'roam')) {
+        console.log('[AudioService] 🌿 [QueueEnded] 手动切换在途/已排队 → 跳过漫游自动切换（不释放锁、不改状态）');
+        return;
+      }
       
       // 【🔁 Loop 实验】检查是否单场景循环模式
       try {
@@ -493,7 +546,8 @@ class AudioService {
           if (nextScene) {
             console.log(`[AudioService] 🚀 [QueueEnded] 准备切换: ${this.currentBaseScene.id} → ${nextScene.id}`);
             this.isFading = false; // 强制释放锁！
-            await this.switchSoundscape(nextScene);
+            // 【手动优先】漫游自动切换标记 origin='roam'：用户手动切换在途/排队时被守卫丢弃
+            await this.switchSoundscape(nextScene, { origin: 'roam' });
             console.log('[AudioService] ✅ [QueueEnded] 切换完成！');
           } else {
             console.warn('[AudioService] ⚠️ [QueueEnded] 无可用下一个场景，停止漫游');
@@ -1445,9 +1499,25 @@ class AudioService {
         console.log(`[AudioService] 🎲 [漫游切换] ${this.currentBaseScene.id} → ${nextScene.id}`);
         
         try {
+          // 【快速切换合并 v3.0】switchSoundscape 自身会持有 isSwitchingScene 锁；
+          // 这里先释放本方法的锁再调用，否则这次切换会被合并机制吸收而不真正执行。
+          this.isSwitchingScene = false;
+          this.isFading = false;
+
+          // 【手动优先】空档前记录场景：setRepeatMode 等待期间若有手动切换完成，currentBaseScene 会变
+          const sceneBeforeGap = this.currentBaseScene?.id;
           await TrackPlayer.setRepeatMode(RepeatMode.Off);
           
-          await this.switchSoundscape(nextScene);
+          // 【手动优先】让位信号（漫游目标本轮放弃，轮询下轮重新评估）：
+          //   ① pendingSwitch 非空 → 持锁/空档窗口到达的手动请求已排队未执行；
+          //   ② currentBaseScene 已变化 → 手动切换已在空档内执行完毕。
+          // 若手动切换仍在途（①②未触发但锁被其持有），守卫的 activeSwitchOrigin 规则会丢弃本漫游请求。
+          if (this.pendingSwitch || this.currentBaseScene?.id !== sceneBeforeGap) {
+            console.log('[AudioService] 🌿 [漫游切换] 检测到手动切换（排队或空档已执行），本轮漫游目标放弃');
+            await this.consumePendingSwitch();
+          } else {
+            await this.switchSoundscape(nextScene, { origin: 'roam' });
+          }
         } catch (e) {
           console.error('[AudioService] [漫游切换] 失败:', e);
         }
@@ -1965,6 +2035,9 @@ class AudioService {
         this.isPreloaded = false;
         this.preloadedNextScene = null;
         this.preloadedTrack = null;
+
+        // 【手动优先】seamlessSwitch 持锁期间被吸收的手动切换，锁释放后必须补切，不能丢。
+        await this.consumePendingSwitch();
       }
     }
     
@@ -3267,15 +3340,70 @@ removeListener(l: () => void) { this.listeners.delete(l); }
     console.log('[AudioService] ✅ [竞态保护] 清理完成');
   }
 
-  async switchSoundscape(scene: Scene): Promise<void> {
+  /**
+   * 【快速切换合并 v3.0 · 手动优先】锁全部释放后消费排队中的切换目标。
+   *
+   * 由所有可能持有 isSwitchingScene/isFading 锁的路径在释放锁后调用：
+   *   - switchSoundscape 的 finally
+   *   - seamlessSwitch 的 finally（漫游无缝切换持锁期间吸收的手动请求）
+   *   - executeRoamSwitch（检测到手动请求排队/空档完成时，让位并执行排队请求）
+   * pending 目标与当前播放场景不同 → 补切一次（await，调用方 Promise 在最终场景
+   * 落定后才 settle）；补切失败只记日志，绝不向外抛出。
+   */
+  private async consumePendingSwitch(): Promise<void> {
+    // ⚠️ 必须用类型断言读取：TS 控制流分析会把调用方正常通道里的
+    // `this.pendingSwitch = null` 赋值窄化带入，导致 pending 被推断为 never；
+    // 运行期被吸收的请求可能已写入该字段。
+    const pending = this.pendingSwitch as { scene: Scene; options?: SwitchSoundscapeOptions } | null;
+    this.pendingSwitch = null;
+    if (pending && pending.scene.id !== this.currentBaseScene?.id) {
+      console.log(`[AudioService] 🔄 [consumePendingSwitch] 补切待处理场景: ${pending.scene.id}（当前: ${this.currentBaseScene?.id || 'null'}）`);
+      try {
+        await this.switchSoundscape(pending.scene, pending.options);
+      } catch (pendingError) {
+        console.error('[AudioService] ❌ [consumePendingSwitch] 补切失败:', pendingError);
+      }
+    }
+  }
+
+  async switchSoundscape(scene: Scene, options?: SwitchSoundscapeOptions): Promise<void> {
     const startTime = Date.now(); // 【性能监控】
     
-    console.log(`[AudioService] 🎬 [switchSoundscape v2.0-响应] 被调用！目标: ${scene.id}, 当前: ${this.currentBaseScene?.id || 'null'}`);
+    console.log(`[AudioService] 🎬 [switchSoundscape v3.0-快速切换] 被调用！目标: ${scene.id}, 当前: ${this.currentBaseScene?.id || 'null'}`);
     
-    if (this.isFading) {
-      console.warn('[AudioService] ⚠️ [响应优先] 正在淡入淡出中，忽略请求');
+    // 【快速切换合并 v3.0】切换进行中（淡入淡出 / 切换锁未释放）不再丢弃请求：
+    // 只记录最后一次目标场景（last-write-wins），当前切换结束后在 finally 里自动补切一次。
+    if (this.isFading || this.isSwitchingScene) {
+      // 【手动优先】漫游来源请求让位手动切换：
+      //   ① 在途切换是手动（activeSwitchOrigin='manual'）→ 丢弃本漫游请求；
+      //   ② 排队中的已是手动请求 → 丢弃本漫游请求（手动永不被漫游覆盖）。
+      // 手动请求一律排队；同源请求 last-write-wins。
+      const isRoamRequest = options?.origin === 'roam';
+      if (
+        isRoamRequest &&
+        (this.activeSwitchOrigin === 'manual' ||
+          (this.pendingSwitch && this.pendingSwitch.options?.origin !== 'roam'))
+      ) {
+        console.log(`[AudioService] 🌿 [switchSoundscape] 漫游请求让位于手动切换，丢弃: ${scene.id}`);
+        return;
+      }
+      this.pendingSwitch = { scene, options };
+      console.log(`[AudioService] ⏳ [switchSoundscape] 切换进行中，记录待切换目标: ${scene.id}（last-write-wins）`);
       return;
     }
+
+    // 正常通道：
+    // - 手动请求：此刻没有切换在途，更早遗留的 pending 已被最新意图取代，直接丢弃；
+    // - 漫游请求：保留 pending（若排队中有手动切换，其 finally 会补切 → 手动最终仍优先）。
+    if ((options?.origin ?? 'manual') === 'manual') {
+      this.pendingSwitch = null;
+    }
+    this.activeSwitchOrigin = options?.origin ?? 'manual';
+
+    // 【时长参数化 v3.0】默认 300ms 淡出 / 500ms 淡入 / 无交叉等待（快速切换）。
+    const fadeOutMs = options?.fadeOutMs ?? 300;
+    const fadeInMs = options?.fadeInMs ?? 500;
+    const crossfadeDelayMs = options?.crossfadeDelayMs ?? 0;
     
     const prevScene = this.currentBaseScene;
     
@@ -3296,9 +3424,9 @@ removeListener(l: () => void) { this.listeners.delete(l); }
       let fadeOutPromise: Promise<void> | null = null;
       
       if (this.isActuallyPlaying && this._isReady) {
-        console.log('[AudioService] 🔽 [Phase 1] 启动 Sine 淡出 (2000ms)...');
+        console.log(`[AudioService] 🔽 [Phase 1] 启动 Sine 淡出 (${fadeOutMs}ms)...`);
         this.isFading = true;
-        fadeOutPromise = this.fadeOutVolume(2000);
+        fadeOutPromise = this.fadeOutVolume(fadeOutMs);
       }
       
       // 【激进预加载】立即准备新音频（不等待！）
@@ -3321,14 +3449,16 @@ removeListener(l: () => void) { this.listeners.delete(l); }
       console.log(`[AudioService] 📦 [Phase 1] 预加载完成！耗时: ${Date.now() - startTime}ms`);
       
       // ════════════════════════════════════════════════════════
-      // 【Phase 2】500ms 快速交叉点（新旧音频交织）
+      // 【Phase 2】交叉点（v3.0 默认不等待；crossfadeDelayMs > 0 时保留旧版 500ms 交织行为）
       // ════════════════════════════════════════════════════════
       
-      const CROSSFADE_DELAY = 500;
+      // 【v3.0】交叉等待已参数化（crossfadeDelayMs，默认 0）；旧版硬编码 const CROSSFADE_DELAY = 500 已移除
       
       if (fadeOutPromise) {
-        console.log(`[AudioService] ⏳ [Phase 2] 等待 ${CROSSFADE_DELAY}ms...`);
-        await new Promise(resolve => setTimeout(resolve, CROSSFADE_DELAY));
+        if (crossfadeDelayMs > 0) {
+          console.log(`[AudioService] ⏳ [Phase 2] 等待 ${crossfadeDelayMs}ms...`);
+          await new Promise(resolve => setTimeout(resolve, crossfadeDelayMs));
+        }
         console.log(`[AudioService] ⏱️ [Phase 2] 交叉点到达！耗时: ${Date.now() - startTime}ms`);
 
         // ═══════════════════════════════════════════════════
@@ -3421,8 +3551,8 @@ removeListener(l: () => void) { this.listeners.delete(l); }
       // 【Phase 4】Sine 淡入新音频 (1500ms)
       // ════════════════════════════════════════════════════════
       
-      console.log('[AudioService] 🔼 [Phase 4] Sine 淡入 (1500ms)...');
-      await this.fadeInVolume(1500);
+      console.log(`[AudioService] 🔼 [Phase 4] Sine 淡入 (${fadeInMs}ms)...`);
+      await this.fadeInVolume(fadeInMs);
       
       const totalTime = Date.now() - startTime;
       // ════════════════════════════════════════════════════════
@@ -3440,7 +3570,7 @@ removeListener(l: () => void) { this.listeners.delete(l); }
         console.warn('[AudioService] ⚠️ [方案B] 发射 sceneSwitched 失败:', emitError?.message);
       }
 
-      console.log(`[AudioService] ✅ [Sine-Crossfade v2.0-响应] 完成！(总耗时: ${totalTime}ms)`);
+      console.log(`[AudioService] ✅ [Sine-Crossfade v3.0-快速切换] 完成！(总耗时: ${totalTime}ms)`);
       
     } catch (error) {
       console.error('[AudioService] ❌ [响应优先] 失败:', error);
@@ -3449,12 +3579,17 @@ removeListener(l: () => void) { this.listeners.delete(l); }
       this.notifyListeners();
       throw error;
     } finally {
+      // 【🔒 锁安全】异常路径同样释放全部锁（isSwitchingScene 与 isFading 都不允许残留）
       this.isSwitchingScene = false;
-      // 【🔒 锁安全】确保 isFading 在所有路径下都释放（防止后台切换时死锁）
       if (this.isFading) {
         console.warn('[AudioService] ⚠️ [switchSoundscape-finally] 检测到未释放的 fade 锁，强制释放');
         this.isFading = false;
       }
+      this.activeSwitchOrigin = null;
+
+      // 【快速切换合并 v3.0】锁全部释放后消费排队切换目标（手动优先，见 consumePendingSwitch）。
+      // 这里 await 补切：原始调用方的 Promise 在最终场景落定后才 settle。
+      await this.consumePendingSwitch();
     }
   }
 
